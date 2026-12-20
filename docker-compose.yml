@@ -1,0 +1,21 @@
+version: "3.9"
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8001:8001"
+    environment:
+      APP_MODE: local_demo
+      DATABASE_URL: sqlite:///./shaadishield.db
+      UPLOAD_DIR: /app/uploads
+      PUBLIC_FRONTEND_URL: http://localhost:5174
+    volumes:
+      - ./uploads:/app/uploads
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5174:5174"
+    depends_on:
+      - backend
