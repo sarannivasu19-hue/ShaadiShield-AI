@@ -160,11 +160,19 @@ def test_vercel_entrypoint_health_routing():
             assert body["service"] == "ShaadiShield AI"
             assert body["database"] == "connected"
 
-        # Simulated Vercel rewrite where path=/api/index.py and original path is in header
-        r_rewritten = c.get("/api/index.py", headers={"x-vercel-original-path": "/api/health"})
-        assert r_rewritten.status_code == 200
-        assert r_rewritten.json()["database"] == "connected"
+        # Simulated Vercel rewrite where path=/api/index.py or /api/index
+        for rewritten_path in ("/api/index.py", "/api/index"):
+            r_rewritten = c.get(rewritten_path, headers={"x-vercel-original-path": "/api/health"})
+            assert r_rewritten.status_code == 200
+            assert r_rewritten.json()["database"] == "connected"
+
+        # Fallback when Vercel rewrites without forwarding original path header
+        assert c.get("/api/index").status_code == 200
 
         # Simulated stripped /api prefix
         r_stripped = c.get("/auth/me")
         assert r_stripped.status_code == 401  # Reached /api/auth/me instead of 404
+
+        # Unknown paths must still return 404
+        assert c.get("/api/nonexistent-endpoint").status_code == 404
+        assert c.get("/unknown-route").status_code == 404
