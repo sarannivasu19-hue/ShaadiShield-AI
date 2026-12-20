@@ -23,6 +23,7 @@ from app.models.entities import (
     Transcription,
     Translation,
     VoiceMessage,
+    WeatherAdvisory,
 )
 from app.schemas import (
     AnnouncementCreateRequest,
@@ -34,6 +35,7 @@ from app.schemas import (
     WeatherUpdateRequest,
 )
 from app.services.adapters import (
+    LambdaAdvisoryService,
     NotificationService,
     QueueService,
     S3StorageService,
@@ -59,13 +61,16 @@ async def _dispatch_announcement(
     evt: Event,
     ann: Announcement,
     voice_payload: Dict[str, Any] | None = None,
+    selected_guest_ids: List[str] | None = None,
+    scheduled_for: str | None = None,
 ) -> Dict[str, int]:
-    """Create personalized Notifications for all confirmed guests and push via WebSocket."""
-    guests = (
-        db.query(Guest)
-        .filter(Guest.event_id == evt.id, Guest.status.in_(["CONFIRMED", "CHECKED_IN"]))
-        .all()
+    """Create personalized Notifications for confirmed (or selected) guests and push via WebSocket."""
+    q = db.query(Guest).filter(
+        Guest.event_id == evt.id, Guest.status.in_(["CONFIRMED", "CHECKED_IN"])
     )
+    if selected_guest_ids:
+        q = q.filter(Guest.id.in_(selected_guest_ids))
+    guests = q.all()
     queue_svc = QueueService()
     notif_svc = NotificationService()
     queue_svc.enqueue_broadcast(evt.id, ann.id)
@@ -108,7 +113,10 @@ async def _dispatch_announcement(
             "created_at": ann.created_at.isoformat(),
             "voice": voice_payload,
         }
-        sent = await ws_manager.send_to_guest(evt.id, g.id, ws_payload)
+        if scheduled_for:
+            sent = False
+        else:
+            sent = await ws_manager.send_to_guest(evt.id, g.id, ws_payload)
         if sent:
             notif.status = "DELIVERED"
             notif.delivered_at = now
@@ -206,6 +214,7 @@ def list_event_announcements(
             "delivered": sum(1 for n in notifs if n.status in ("DELIVERED", "READ")),
             "read": sum(1 for n in notifs if n.status == "READ"),
             "queued": sum(1 for n in notifs if n.status == "QUEUED"),
+            "failed": sum(1 for n in notifs if n.status == "FAILED"),
         }
         voice_data = None
         if a.voice_message_id:
@@ -264,6 +273,12 @@ async def create_and_broadcast_announcement(
             detail="Weather announcements must be explicitly approved by the Organizer.",
         )
 
+    if payload.target_mode == "SELECTED" and not payload.selected_guest_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select at least one guest when targeting selected guests.",
+        )
+
     is_pers = payload.is_personalized or any(
         token in payload.message_template
         for token in ("{guest_name}", "{table_number}", "{seat_numbers}")
@@ -276,13 +291,19 @@ async def create_and_broadcast_announcement(
         message_template=payload.message_template.strip(),
         category=payload.category,
         is_personalized=is_pers,
-        delivery_status="CREATED",
+        delivery_status="QUEUED" if payload.scheduled_for else "CREATED",
         weather_approved=payload.weather_approved,
     )
     db.add(ann)
     db.flush()
 
-    stats = await _dispatch_announcement(db, evt, ann)
+    stats = await _dispatch_announcement(
+        db,
+        evt,
+        ann,
+        selected_guest_ids=payload.selected_guest_ids if payload.target_mode == "SELECTED" else None,
+        scheduled_for=payload.scheduled_for,
+    )
     write_audit_log(
         db, "ORGANIZER", org.id, "BROADCAST_ANNOUNCEMENT",
         f"Broadcast {ann.id} ({ann.category}) to {stats['total_recipients']} guest(s)",
@@ -511,6 +532,42 @@ def serve_voice_audio(
 # ---------------------------------------------------------------------------
 # Weather Intelligence Endpoints
 # ---------------------------------------------------------------------------
+@router.get("/api/events/{event_id}/weather/history")
+def get_weather_advisory_history(
+    event_id: str,
+    org: Organizer = Depends(get_current_organizer),
+    db: Session = Depends(get_db),
+):
+    import json
+
+    _require_event(db, event_id, org.id)
+    rows = (
+        db.query(WeatherAdvisory)
+        .filter(WeatherAdvisory.event_id == event_id)
+        .order_by(WeatherAdvisory.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    return {
+        "advisories": [
+            {
+                "id": r.id,
+                "condition": r.condition,
+                "temperature_c": r.temperature_c,
+                "source": r.source,
+                "resolved_location": r.resolved_location,
+                "severity": r.severity,
+                "uncomfortable_outdoor": bool(r.uncomfortable_outdoor),
+                "suggested_announcement": r.suggested_announcement,
+                "recommendations": json.loads(r.recommendations_json or "[]"),
+                "organizer_approved": bool(r.organizer_approved),
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
+    }
+
+
 @router.post("/api/events/{event_id}/weather")
 def update_event_weather(
     event_id: str,
@@ -518,21 +575,46 @@ def update_event_weather(
     org: Organizer = Depends(get_current_organizer),
     db: Session = Depends(get_db),
 ):
+    import json
+
     evt = _require_event(db, event_id, org.id)
     evt.weather_status = payload.condition.strip()
     evt.weather_temp_c = payload.temperature_c
     evt.weather_source = payload.source
     evt.weather_updated_at = datetime.now(timezone.utc)
-    db.commit()
 
     svc = WeatherService()
     suggestion = svc.suggest_announcement(evt.weather_status, evt.weather_temp_c)
+    advisory = LambdaAdvisoryService().evaluate_winter_weather(
+        {
+            "venue_name": evt.venue_name,
+            "condition": evt.weather_status,
+            "temperature_c": evt.weather_temp_c,
+        }
+    )
+    db.add(
+        WeatherAdvisory(
+            id=f"WAD{uuid.uuid4().hex[:8].upper()}",
+            event_id=evt.id,
+            condition=evt.weather_status,
+            temperature_c=evt.weather_temp_c,
+            source=evt.weather_source,
+            severity=advisory.get("severity", "LOW"),
+            uncomfortable_outdoor=bool(advisory.get("uncomfortable_outdoor", False)),
+            suggested_announcement=suggestion,
+            recommendations_json=json.dumps(advisory.get("recommendations", [])),
+            organizer_approved=False,
+        )
+    )
+    db.commit()
+
     return {
         "condition": evt.weather_status,
         "temperature_c": evt.weather_temp_c,
         "source": evt.weather_source,
         "updated_at": evt.weather_updated_at.isoformat(),
         "suggested_announcement": suggestion,
+        "winter_advisory": advisory,
     }
 
 
@@ -543,10 +625,24 @@ async def fetch_live_event_weather(
     org: Organizer = Depends(get_current_organizer),
     db: Session = Depends(get_db),
 ):
+    import json
+
     evt = _require_event(db, event_id, org.id)
     svc = WeatherService()
+    resolved_location = None
     try:
-        live = await svc.fetch_live_weather(payload.latitude, payload.longitude)
+        lat = payload.latitude
+        lon = payload.longitude
+        if payload.city and payload.city.strip():
+            geo = await svc.geocode_city(payload.city.strip())
+            lat = geo["latitude"]
+            lon = geo["longitude"]
+            resolved_location = geo["resolved_name"]
+        if lat is None or lon is None:
+            raise ValueError("Provide either a city name or latitude/longitude coordinates.")
+        live = await svc.fetch_live_weather(lat, lon)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -557,10 +653,38 @@ async def fetch_live_event_weather(
     evt.weather_temp_c = live["temperature_c"]
     evt.weather_source = live["source"]
     evt.weather_updated_at = datetime.now(timezone.utc)
+
+    suggestion = svc.suggest_announcement(evt.weather_status, evt.weather_temp_c)
+    advisory = LambdaAdvisoryService().evaluate_winter_weather(
+        {
+            "venue_name": evt.venue_name,
+            "condition": evt.weather_status,
+            "temperature_c": evt.weather_temp_c,
+            "precipitation_mm": live.get("precipitation_mm", 0.0),
+            "wind_kmh": live.get("wind_kmh", 0.0),
+        }
+    )
+    db.add(
+        WeatherAdvisory(
+            id=f"WAD{uuid.uuid4().hex[:8].upper()}",
+            event_id=evt.id,
+            condition=evt.weather_status,
+            temperature_c=evt.weather_temp_c,
+            source=evt.weather_source,
+            resolved_location=resolved_location,
+            severity=advisory.get("severity", "LOW"),
+            uncomfortable_outdoor=bool(advisory.get("uncomfortable_outdoor", False)),
+            suggested_announcement=suggestion,
+            recommendations_json=json.dumps(advisory.get("recommendations", [])),
+            organizer_approved=False,
+        )
+    )
     db.commit()
 
     return {
         **live,
+        "resolved_location": resolved_location,
         "updated_at": evt.weather_updated_at.isoformat(),
-        "suggested_announcement": svc.suggest_announcement(evt.weather_status, evt.weather_temp_c),
+        "suggested_announcement": suggestion,
+        "winter_advisory": advisory,
     }

@@ -95,6 +95,9 @@ class AnnouncementCreateRequest(BaseModel):
     category: Literal["GENERAL", "WELCOME", "WEATHER"] = "GENERAL"
     is_personalized: bool = False
     weather_approved: bool = True
+    target_mode: Literal["ALL", "SELECTED"] = "ALL"
+    selected_guest_ids: Optional[List[str]] = None
+    scheduled_for: Optional[str] = Field(default=None, max_length=40)
 
 
 class AnnouncementPreviewRequest(BaseModel):
@@ -117,8 +120,9 @@ class WeatherUpdateRequest(BaseModel):
 
 
 class WeatherLiveFetchRequest(BaseModel):
-    latitude: float = Field(..., ge=-90, le=90)
-    longitude: float = Field(..., ge=-180, le=180)
+    city: Optional[str] = Field(default=None, max_length=120)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
 
 
 class InvitationCreateRequest(BaseModel):

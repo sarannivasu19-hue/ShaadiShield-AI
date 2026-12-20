@@ -41,8 +41,53 @@ class S3StorageService:
         dest.write_bytes(data)
         return {"file_path": filename, "provider": "local"}
 
+    def save_bytes(self, filename: str, data: bytes) -> Dict[str, str]:
+        """Store arbitrary media bytes (e.g., wedding/place photos) locally or in S3."""
+        safe_name = Path(filename).name
+        if self.settings.storage_provider == "s3" and self.settings.aws_s3_bucket:
+            try:
+                import boto3
+
+                s3 = boto3.client("s3", region_name=self.settings.aws_region)
+                key = f"media/{safe_name}"
+                s3.put_object(Bucket=self.settings.aws_s3_bucket, Key=key, Body=data)
+                return {"file_path": key, "provider": "aws_s3"}
+            except Exception:
+                pass
+        dest = self.settings.upload_dir / safe_name
+        dest.write_bytes(data)
+        return {"file_path": safe_name, "provider": "local"}
+
     def get_local_path(self, file_name: str) -> Path:
         return self.settings.upload_dir / Path(file_name).name
+
+    def check_connection(self) -> Dict[str, Any]:
+        if self.settings.storage_provider != "s3" or not self.settings.aws_s3_bucket:
+            return {"connected": False, "provider": "local_filesystem", "reason": "S3 bucket not configured; using local uploads/"}
+        try:
+            import boto3
+            s3 = boto3.client("s3", region_name=self.settings.aws_region)
+            s3.head_bucket(Bucket=self.settings.aws_s3_bucket)
+            return {"connected": True, "provider": "aws_s3", "bucket": self.settings.aws_s3_bucket}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_s3", "reason": str(exc)}
+
+    def get_presigned_url(self, file_name: str, expires_in: int = 3600) -> str:
+        """Return a presigned S3 URL when configured, or local protected media path."""
+        safe_name = Path(file_name).name
+        if self.settings.storage_provider == "s3" and self.settings.aws_s3_bucket:
+            try:
+                import boto3
+
+                s3 = boto3.client("s3", region_name=self.settings.aws_region)
+                return s3.generate_presigned_url(
+                    "get_object",
+                    Params={"Bucket": self.settings.aws_s3_bucket, "Key": f"media/{safe_name}"},
+                    ExpiresIn=expires_in,
+                )
+            except Exception:
+                pass
+        return f"/api/thank-you-winter/photos/{safe_name}"
 
 
 class TranscriptionService:
@@ -203,6 +248,24 @@ class WeatherService:
             f"for any seating adjustments."
         )
 
+    async def geocode_city(self, city: str) -> Dict[str, Any]:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city, "count": 1, "language": "en", "format": "json"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        results = data.get("results") or []
+        if not results:
+            raise ValueError(f"Location '{city}' not found in Open-Meteo geocoding")
+        top = results[0]
+        return {
+            "latitude": float(top["latitude"]),
+            "longitude": float(top["longitude"]),
+            "resolved_name": f"{top.get('name', city)}, {top.get('country', '')}".strip(", "),
+        }
+
     async def fetch_live_weather(self, lat: float, lon: float) -> Dict[str, Any]:
         params = {
             "latitude": lat,
@@ -252,6 +315,17 @@ class NotificationService:
             return "aws_sns_configured"
         return "in_app_websocket"
 
+    def check_connection(self) -> Dict[str, Any]:
+        if self.settings.notification_provider != "aws_sns" or not self.settings.aws_sns_topic_arn:
+            return {"connected": False, "provider": "in_app_websocket", "reason": "SNS topic not configured; using in-app WebSockets"}
+        try:
+            import boto3
+            sns = boto3.client("sns", region_name=self.settings.aws_region)
+            sns.get_topic_attributes(TopicArn=self.settings.aws_sns_topic_arn)
+            return {"connected": True, "provider": "aws_sns"}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_sns", "reason": str(exc)}
+
 
 class QueueService:
     """Adapter for Amazon SQS background processing (synchronous locally)."""
@@ -263,6 +337,157 @@ class QueueService:
         if self.settings.aws_sqs_queue_url:
             return "aws_sqs_configured"
         return "local_immediate"
+
+    def check_connection(self) -> Dict[str, Any]:
+        if not self.settings.aws_sqs_queue_url:
+            return {"connected": False, "provider": "local_immediate", "reason": "SQS queue URL not configured; using immediate local dispatch"}
+        try:
+            import boto3
+            sqs = boto3.client("sqs", region_name=self.settings.aws_region)
+            sqs.get_queue_attributes(QueueUrl=self.settings.aws_sqs_queue_url, AttributeNames=["QueueArn"])
+            return {"connected": True, "provider": "aws_sqs"}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_sqs", "reason": str(exc)}
+
+
+class LambdaAdvisoryService:
+    """Adapter for AWS SAM WinterAdvisoryFunction (local SAM handler or AWS Lambda)."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+
+    def evaluate_winter_weather(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        import importlib.util
+        import json
+
+        sam_app = (
+            Path(__file__).resolve().parent.parent.parent.parent
+            / "aws-sam"
+            / "winter_advisory"
+            / "app.py"
+        )
+        if sam_app.exists():
+            spec = importlib.util.spec_from_file_location("winter_advisory_app", sam_app)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                resp = mod.lambda_handler({"body": json.dumps(payload)}, None)
+                body = json.loads(resp.get("body", "{}"))
+                body["execution_mode"] = "aws_sam_local_handler"
+                return body
+
+        # Fallback if aws-sam directory is absent
+        return {
+            "function": "WinterAdvisoryFunction",
+            "execution_mode": "local_fallback",
+            "uncomfortable_outdoor": False,
+            "severity": "LOW",
+            "recommendations": ["Follow Organizer guidance."],
+            "requires_organizer_approval": True,
+        }
+
+
+class CognitoAuthAdapter:
+    """Optional adapter for Amazon Cognito (local PBKDF2 + JWT active by default)."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+
+    def check_connection(self) -> Dict[str, Any]:
+        if not self.settings.aws_cognito_user_pool_id or not self.settings.aws_cognito_client_id:
+            return {"connected": False, "provider": "local_jwt_pbkdf2", "reason": "Cognito User Pool not configured; using local PBKDF2 + JWT"}
+        try:
+            import boto3
+            idp = boto3.client("cognito-idp", region_name=self.settings.aws_region)
+            idp.describe_user_pool(UserPoolId=self.settings.aws_cognito_user_pool_id)
+            return {"connected": True, "provider": "aws_cognito"}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_cognito", "reason": str(exc)}
+
+    def status(self) -> Dict[str, Any]:
+        return self.check_connection()
+
+
+class DynamoDBAdapter:
+    """Adapter for Amazon DynamoDB (PK/SK CRUD with local in-process fallback)."""
+
+    _local_tables: Dict[str, Dict[tuple[str, str], Dict[str, Any]]] = {}
+
+    def __init__(self, table_name: str = "shaadishield_items") -> None:
+        self.settings = get_settings()
+        self.table_name = table_name
+        self._local_tables.setdefault(table_name, {})
+
+    def check_connection(self) -> Dict[str, Any]:
+        if not self.settings.aws_dynamodb_table:
+            return {"connected": False, "provider": "local_sqlalchemy_sqlite", "reason": "DynamoDB table not configured; using SQLAlchemy SQLite/PostgreSQL"}
+        try:
+            import boto3
+            ddb = boto3.client("dynamodb", region_name=self.settings.aws_region)
+            ddb.describe_table(TableName=self.settings.aws_dynamodb_table)
+            return {"connected": True, "provider": "aws_dynamodb"}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_dynamodb", "reason": str(exc)}
+
+    def status(self) -> Dict[str, Any]:
+        return self.check_connection()
+
+    def create_item(self, pk: str, sk: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        item = {"PK": pk, "SK": sk, **data}
+        self._local_tables[self.table_name][(pk, sk)] = item
+        return item
+
+    def get_item(self, pk: str, sk: str) -> Dict[str, Any] | None:
+        return self._local_tables[self.table_name].get((pk, sk))
+
+    def update_item(self, pk: str, sk: str, updates: Dict[str, Any]) -> Dict[str, Any] | None:
+        existing = self.get_item(pk, sk)
+        if not existing:
+            return None
+        updated = {**existing, **updates}
+        self._local_tables[self.table_name][(pk, sk)] = updated
+        return updated
+
+    def delete_item(self, pk: str, sk: str) -> bool:
+        return self._local_tables[self.table_name].pop((pk, sk), None) is not None
+
+    def query_by_pk(self, pk: str, sk_prefix: str = "") -> List[Dict[str, Any]]:
+        return [
+            v
+            for (item_pk, item_sk), v in self._local_tables[self.table_name].items()
+            if item_pk == pk and item_sk.startswith(sk_prefix)
+        ]
+
+
+class CloudWatchLogger:
+    """Structured operational logger (never logs passwords, tokens, or sensitive PII)."""
+
+    @staticmethod
+    def check_connection() -> Dict[str, Any]:
+        settings = get_settings()
+        if not settings.aws_cloudwatch_log_group:
+            return {"connected": False, "provider": "local_structured_logging", "reason": "CloudWatch log group not configured; using local JSON logging + audit_logs"}
+        try:
+            import boto3
+            logs = boto3.client("logs", region_name=settings.aws_region)
+            logs.describe_log_groups(logGroupNamePrefix=settings.aws_cloudwatch_log_group, limit=1)
+            return {"connected": True, "provider": "aws_cloudwatch"}
+        except Exception as exc:
+            return {"connected": False, "provider": "aws_cloudwatch", "reason": str(exc)}
+
+    @staticmethod
+    def log_event(event_name: str, details: Dict[str, Any]) -> Dict[str, Any]:
+        import json
+        import logging
+
+        safe_details = {
+            k: v
+            for k, v in details.items()
+            if k.lower() not in ("password", "password_hash", "token", "access_token", "secret")
+        }
+        record = {"event": event_name, **safe_details}
+        logging.getLogger("shaadishield.cloudwatch").info(json.dumps(record))
+        return record
 
 
 def render_personalized_message(

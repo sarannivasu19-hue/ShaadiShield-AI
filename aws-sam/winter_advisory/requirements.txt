@@ -1,0 +1,2 @@
+# No external paid dependencies required for WinterAdvisoryFunction.
+# Standard library only (json, typing) for fast cold starts and zero-cost local SAM execution.

@@ -28,11 +28,20 @@ class Organizer(Base):
     __tablename__ = "organizers"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)  # e.g. ORG1001
+    username: Mapped[Optional[str]] = mapped_column(String(80), unique=True, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     organization_name: Mapped[str] = mapped_column(String(160), default="ShaadiShield Events")
     phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    role: Mapped[str] = mapped_column(String(24), default="ORGANIZER")  # ORGANIZER | ADMIN
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    verification_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    reset_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    reset_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -358,4 +367,28 @@ class PrivateMessage(Base):
     status: Mapped[str] = mapped_column(String(16), default="SENT")  # SENT | DELIVERED | READ
     is_read_by_organizer: Mapped[bool] = mapped_column(Boolean, default=False)
     is_read_by_guest: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WeatherAdvisory(Base):
+    __tablename__ = "weather_advisories"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_id: Mapped[str] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), index=True)
+    condition: Mapped[str] = mapped_column(String(80), nullable=False)
+    temperature_c: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(String(40), default="manual_entry")
+    resolved_location: Mapped[Optional[str]] = mapped_column(String(180), nullable=True)
+    severity: Mapped[str] = mapped_column(String(24), default="LOW")
+    uncomfortable_outdoor: Mapped[bool] = mapped_column(Boolean, default=False)
+    suggested_announcement: Mapped[str] = mapped_column(Text, default="")
+    recommendations_json: Mapped[str] = mapped_column(Text, default="[]")
+    organizer_approved: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -24,8 +24,9 @@ import {
   X,
   Pencil,
   HeartHandshake,
+  Trash2,
 } from "lucide-react";
-import { getOrgToken, orgApi, setOrgToken } from "../services/api";
+import { getOrgToken, getWsUrl, orgApi, setOrgToken } from "../services/api";
 import {
   AnnouncementItem,
   EventMetrics,
@@ -74,6 +75,14 @@ export default function OrganizerDashboard() {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [qrImageUrl, setQrImageUrl] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [guestStatusFilter, setGuestStatusFilter] = useState("ALL");
+  const [editingGuest, setEditingGuest] = useState<GuestRecord | null>(null);
+  const [guestEditForm, setGuestEditForm] = useState({
+    full_name: "",
+    mobile_number: "",
+    family_details: "",
+    preferred_language: "en",
+  });
   const [toast, setToast] = useState("");
   const [inboxUnread, setInboxUnread] = useState(0);
 
@@ -169,14 +178,21 @@ export default function OrganizerDashboard() {
     }
   }, [selectedEventId, loadEventData]);
 
-  // Real-time WebSocket listener for new private Guest messages
+  // Real-time WebSocket listener for new private Guest messages (with polling fallback)
   useEffect(() => {
     const token = getOrgToken();
     if (!selectedEventId || !token) return;
-    const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(
-      `${proto}://${window.location.host}/ws/events/${selectedEventId}?token=${encodeURIComponent(token)}`
-    );
+    const wsUrl = getWsUrl(`/ws/events/${selectedEventId}?token=${encodeURIComponent(token)}`);
+    if (!wsUrl) {
+      const timer = window.setInterval(() => {
+        orgApi
+          .listInbox(selectedEventId)
+          .then((res) => setInboxUnread(res.total_unread || 0))
+          .catch(() => {});
+      }, 10000);
+      return () => clearInterval(timer);
+    }
+    const ws = new WebSocket(wsUrl);
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -191,7 +207,12 @@ export default function OrganizerDashboard() {
     return () => ws.close();
   }, [selectedEventId]);
 
-  function handleLogout() {
+  async function handleLogout() {
+    try {
+      await orgApi.logout();
+    } catch {
+      // ignore if token already expired
+    }
     setOrgToken("");
     navigate("/organizer/login");
   }
@@ -278,27 +299,132 @@ export default function OrganizerDashboard() {
     }
   }
 
-  function exportGuestsCsv() {
-    const header = "Guest ID,Name,Mobile,Attendees,Table,Seats,Status\n";
-    const rows = guests
-      .map(
-        (g) =>
-          `${g.id},"${g.full_name}",${g.mobile_number},${g.attendee_count},"${g.seating.primary_table}","${g.seating.seat_labels.join(" ")}",${g.status}`
-      )
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv" });
+  function startEditGuest(g: GuestRecord) {
+    setEditingGuest(g);
+    setGuestEditForm({
+      full_name: g.full_name,
+      mobile_number: g.mobile_number,
+      family_details: g.family_details || "",
+      preferred_language: g.preferred_language || "en",
+    });
+  }
+
+  async function handleSaveGuestEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeEvent || !editingGuest) return;
+    try {
+      await orgApi.updateGuest(activeEvent.id, editingGuest.id, guestEditForm);
+      setEditingGuest(null);
+      showToast("Guest details updated.");
+      loadEventData(activeEvent.id);
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleDeleteGuest(g: GuestRecord) {
+    if (!activeEvent) return;
+    if (!window.confirm(`Delete guest "${g.full_name}"? Any assigned seats will be released.`)) {
+      return;
+    }
+    try {
+      const res = await orgApi.deleteGuest(activeEvent.id, g.id);
+      showToast(`Guest deleted. Released ${res.released_seats} seat(s).`);
+      loadEventData(activeEvent.id);
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  function downloadCsv(filename: string, header: string, rows: string[]) {
+    const blob = new Blob([header + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `shaadishield-${activeEvent?.id || "event"}-guests.csv`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   }
 
+  function exportGuestsCsv() {
+    const header = "Guest ID,Name,Mobile,Attendees,Table,Seats,Status\n";
+    const rows = guests.map(
+      (g) =>
+        `${g.id},"${g.full_name}",${g.mobile_number},${g.attendee_count},"${g.seating.primary_table}","${g.seating.seat_labels.join(" ")}",${g.status}`
+    );
+    downloadCsv(`shaadishield-${activeEvent?.id || "event"}-guests.csv`, header, rows);
+  }
+
+  function exportAttendanceCsv() {
+    const header = "Guest ID,Name,Mobile,Table,Attendee Count,Checked In,Checked-In At\n";
+    const rows = (attendanceData?.guests || []).map(
+      (g: any) =>
+        `${g.guest_id},"${g.full_name}",${g.mobile_number},"${g.primary_table}",${g.attendee_count},${g.checked_in ? "YES" : "NO"},"${g.checked_in_at || ""}"`
+    );
+    downloadCsv(`shaadishield-${activeEvent?.id || "event"}-attendance.csv`, header, rows);
+  }
+
+  function exportSeatingCsv() {
+    const header = "Table,Seat,Status,Guest Name\n";
+    const rows: string[] = [];
+    tables.forEach((t) => {
+      t.seats.forEach((s: any) => {
+        rows.push(`"${t.table_label}",S${s.seat_number},${s.status},"${s.guest_name || ""}"`);
+      });
+    });
+    downloadCsv(`shaadishield-${activeEvent?.id || "event"}-seating.csv`, header, rows);
+  }
+
+  function exportAnnouncementsCsv() {
+    const header = "ID,Title,Category,Status,Total Recipients,Delivered,Read,Queued,Created At\n";
+    const rows = announcements.map(
+      (a) =>
+        `${a.id},"${a.title}",${a.category},${a.delivery_status},${a.stats.total},${a.stats.delivered},${a.stats.read},${a.stats.queued},${a.created_at}`
+    );
+    downloadCsv(`shaadishield-${activeEvent?.id || "event"}-announcements.csv`, header, rows);
+  }
+
+  function exportEngagementCsv() {
+    const header = "Metric,Value\n";
+    const rows = metrics
+      ? [
+          `Total Invitations,${metrics.total_invitations}`,
+          `Pending Invitations,${metrics.pending_invitations ?? 0}`,
+          `Confirmed Registrations,${metrics.confirmed_registrations}`,
+          `Registered Attendees,${metrics.total_registered_attendees}`,
+          `Checked-In Attendees,${metrics.total_checked_in_attendees}`,
+          `Allocated Seats,${metrics.allocated_seats}`,
+          `Available Seats,${metrics.available_seats}`,
+          `Hall Occupancy %,${metrics.occupancy_pct}`,
+          `Total Announcements,${metrics.total_announcements}`,
+          `Unread Guest Conversations,${inboxUnread}`,
+        ]
+      : [];
+    downloadCsv(`shaadishield-${activeEvent?.id || "event"}-engagement.csv`, header, rows);
+  }
+
+  async function handleDeleteEvent(eventId: string, eventName: string) {
+    if (!window.confirm(`Delete "${eventName}" (${eventId})? This will remove all associated guests, seats, and announcements for this event.`)) {
+      return;
+    }
+    try {
+      await orgApi.deleteEvent(eventId);
+      const remaining = events.filter((ev) => ev.id !== eventId);
+      setEvents(remaining);
+      if (selectedEventId === eventId) {
+        setSelectedEventId(remaining[0]?.id || "");
+      }
+      showToast(`Event ${eventId} deleted.`);
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
   const filteredGuests = guests.filter(
     (g) =>
-      g.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      g.mobile_number.includes(searchQuery)
+      (guestStatusFilter === "ALL" || g.status === guestStatusFilter) &&
+      (g.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        g.mobile_number.includes(searchQuery))
   );
 
   return (
@@ -435,22 +561,101 @@ export default function OrganizerDashboard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 {[
                   { label: "Total Invitations", val: metrics.total_invitations },
-                  { label: "Confirmed Registrations", val: metrics.confirmed_registrations },
+                  { label: "Pending Guests", val: metrics.pending_invitations ?? 0 },
+                  { label: "Confirmed Guests", val: metrics.confirmed_registrations },
                   { label: "Registered Attendees", val: metrics.total_registered_attendees },
-                  { label: "Checked-In Attendees", val: metrics.total_checked_in_attendees },
+                  { label: "Checked-In Guests", val: metrics.total_checked_in_attendees },
                   { label: "Allocated Seats", val: metrics.allocated_seats },
                   { label: "Available Seats", val: metrics.available_seats },
                   { label: "Hall Occupancy", val: `${metrics.occupancy_pct}%` },
-                  { label: "Total Announcements", val: metrics.total_announcements },
+                  { label: "Announcements Sent", val: metrics.total_announcements },
+                  { label: "Unread Guest Chats", val: inboxUnread },
                 ].map((card) => (
                   <div key={card.label} className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
                     <div className="text-xs font-medium text-slate-500">{card.label}</div>
                     <div className="text-2xl font-bold text-royal-950 mt-1">{card.val}</div>
                   </div>
                 ))}
+              </div>
+
+              {/* Live Analytics, Weather & Recent Activity */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+                  <div className="text-sm font-bold text-royal-950">Seating &amp; Arrival Analytics</div>
+                  <div className="space-y-2 text-xs">
+                    <div>
+                      <div className="flex justify-between mb-1">
+                        <span className="text-slate-600">Seat Occupancy</span>
+                        <span className="font-bold text-royal-950">{metrics.allocated_seats}/{metrics.total_capacity} ({metrics.occupancy_pct}%)</span>
+                      </div>
+                      <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div className="h-full bg-royal-900 rounded-full" style={{ width: `${Math.min(100, metrics.occupancy_pct)}%` }} />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex justify-between mb-1">
+                        <span className="text-slate-600">Guest Arrival Rate</span>
+                        <span className="font-bold text-emerald-700">
+                          {metrics.total_checked_in_attendees}/{metrics.total_registered_attendees}
+                        </span>
+                      </div>
+                      <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 rounded-full"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              metrics.total_registered_attendees > 0
+                                ? Math.round((metrics.total_checked_in_attendees / metrics.total_registered_attendees) * 100)
+                                : 0
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-royal-950">Winter Weather Advisory</span>
+                    <button
+                      type="button"
+                      onClick={() => setSection("weather")}
+                      className="text-xs font-semibold text-royal-800 hover:underline"
+                    >
+                      Manage
+                    </button>
+                  </div>
+                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-xs space-y-1">
+                    <div>
+                      Condition: <strong className="text-royal-950">{activeEvent.weather_status}</strong>
+                      {activeEvent.weather_temp_c !== null && ` (${activeEvent.weather_temp_c}°C)`}
+                    </div>
+                    <div className="text-slate-600">Source: {activeEvent.weather_source}</div>
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Guest Communications: <strong>{announcements.length}</strong> broadcast(s), <strong>{inboxUnread}</strong> unread chat(s).
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-2">
+                  <div className="text-sm font-bold text-royal-950">Recent Activity</div>
+                  {auditLogs.slice(0, 3).length === 0 ? (
+                    <p className="text-xs text-slate-500">No recent activity logged.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {auditLogs.slice(0, 3).map((l) => (
+                        <div key={l.id} className="text-xs p-2 rounded bg-ivory border border-slate-200">
+                          <strong className="text-royal-900">{l.action}</strong>: {l.details}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </>
           )}
@@ -613,18 +818,31 @@ export default function OrganizerDashboard() {
                       {e.bride_name} &amp; {e.groom_name} (Primary: {e.primary_wedding_person === "GROOM" ? e.groom_name : e.bride_name})
                     </p>
                     <p className="text-xs text-slate-500 mt-1">{e.event_date} • {e.event_time} • {e.venue_name}</p>
-                    <button
-                      type="button"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setSelectedEventId(e.id);
-                        startEditWedding(e);
-                      }}
-                      className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-royal-800 hover:underline"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      Edit Wedding Info
-                    </button>
+                    <div className="mt-3 flex items-center gap-4">
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSelectedEventId(e.id);
+                          startEditWedding(e);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-royal-800 hover:underline"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit Wedding Info
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handleDeleteEvent(e.id, e.name);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 hover:underline"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete Event
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -697,17 +915,51 @@ export default function OrganizerDashboard() {
           {section === "guests" && activeEvent && (
             <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-bold text-royal-950">Registered Guests ({guests.length})</h2>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    placeholder="Search name or mobile..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm"
-                  />
+                <h2 className="text-lg font-bold text-royal-950">Registered Guests ({filteredGuests.length})</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={guestStatusFilter}
+                    onChange={(e) => setGuestStatusFilter(e.target.value)}
+                    className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="CONFIRMED">Confirmed</option>
+                    <option value="CHECKED_IN">Checked In</option>
+                    <option value="CANCELLED">Cancelled</option>
+                  </select>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      placeholder="Search name or mobile..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
                 </div>
               </div>
+
+              {editingGuest && (
+                <form onSubmit={handleSaveGuestEdit} className="p-4 rounded-xl bg-ivory border border-gold-400/60 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-royal-950">Edit Guest — {editingGuest.full_name}</span>
+                    <button type="button" onClick={() => setEditingGuest(null)} className="text-xs text-slate-500">Cancel</button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <input required value={guestEditForm.full_name} onChange={(e) => setGuestEditForm({ ...guestEditForm, full_name: e.target.value })} placeholder="Full Name" className="px-3 py-2 border rounded-lg text-sm bg-white" />
+                    <input required value={guestEditForm.mobile_number} onChange={(e) => setGuestEditForm({ ...guestEditForm, mobile_number: e.target.value })} placeholder="Mobile" className="px-3 py-2 border rounded-lg text-sm bg-white" />
+                    <input value={guestEditForm.family_details} onChange={(e) => setGuestEditForm({ ...guestEditForm, family_details: e.target.value })} placeholder="Family details" className="px-3 py-2 border rounded-lg text-sm bg-white" />
+                    <select value={guestEditForm.preferred_language} onChange={(e) => setGuestEditForm({ ...guestEditForm, preferred_language: e.target.value })} className="px-3 py-2 border rounded-lg text-sm bg-white">
+                      <option value="en">English</option>
+                      <option value="ta">Tamil</option>
+                      <option value="hi">Hindi</option>
+                    </select>
+                  </div>
+                  <button type="submit" className="px-4 py-1.5 bg-royal-900 text-white text-xs font-semibold rounded-lg">
+                    Save Guest Changes
+                  </button>
+                </form>
+              )}
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="text-xs uppercase text-slate-500 bg-slate-50 border-b">
@@ -750,14 +1002,26 @@ export default function OrganizerDashboard() {
                               Check In
                             </button>
                           )}
+                          <button
+                            onClick={() => startEditGuest(g)}
+                            className="px-2.5 py-1 bg-slate-100 text-slate-800 border border-slate-300 text-xs rounded"
+                          >
+                            Edit
+                          </button>
                           {g.status !== "CANCELLED" && (
                             <button
                               onClick={() => handleCancelGuest(g.id)}
-                              className="px-2.5 py-1 bg-red-50 text-red-700 border border-red-200 text-xs rounded"
+                              className="px-2.5 py-1 bg-amber-50 text-amber-800 border border-amber-200 text-xs rounded"
                             >
                               Cancel
                             </button>
                           )}
+                          <button
+                            onClick={() => handleDeleteGuest(g)}
+                            className="px-2.5 py-1 bg-red-50 text-red-700 border border-red-200 text-xs rounded"
+                          >
+                            Delete
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -815,6 +1079,7 @@ export default function OrganizerDashboard() {
             <CommunicationCenterSection
               event={activeEvent}
               announcements={announcements}
+              guests={guests}
               onRefresh={() => loadEventData(activeEvent.id)}
             />
           )}
@@ -894,18 +1159,48 @@ export default function OrganizerDashboard() {
           {/* 10. REPORTS */}
           {section === "reports" && (
             <div className="space-y-5">
-              <div className="bg-white rounded-2xl border p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
+              <div className="bg-white rounded-2xl border p-6 shadow-sm space-y-4">
                 <div>
-                  <h2 className="text-lg font-bold text-royal-950">Reports &amp; Audit Trail</h2>
-                  <p className="text-sm text-slate-600">Export live guest lists and seat assignments as CSV.</p>
+                  <h2 className="text-lg font-bold text-royal-950">Reports &amp; CSV Exports</h2>
+                  <p className="text-sm text-slate-600">Export guest registrations, attendance, seating, announcement delivery, and engagement reports as CSV.</p>
                 </div>
-                <button
-                  onClick={exportGuestsCsv}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-royal-900 text-white text-sm font-semibold rounded-lg"
-                >
-                  <Download className="w-4 h-4" />
-                  Export Guests CSV
-                </button>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    onClick={exportGuestsCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-royal-900 text-white text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Guest Registrations CSV
+                  </button>
+                  <button
+                    onClick={exportAttendanceCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Attendance Report CSV
+                  </button>
+                  <button
+                    onClick={exportSeatingCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gold-500 text-royal-950 text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Seating Report CSV
+                  </button>
+                  <button
+                    onClick={exportAnnouncementsCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 text-slate-800 text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Announcement Delivery CSV
+                  </button>
+                  <button
+                    onClick={exportEngagementCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 text-slate-800 text-xs font-semibold rounded-lg"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Guest Engagement CSV
+                  </button>
+                </div>
               </div>
               <div className="bg-white rounded-2xl border p-6 shadow-sm space-y-2">
                 <h3 className="font-bold text-royal-950 mb-3">Recent Audit Logs</h3>

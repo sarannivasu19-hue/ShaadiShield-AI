@@ -6,9 +6,10 @@ import json
 import secrets
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.algorithms.seat_allocator import (
@@ -315,6 +316,95 @@ def cancel_guest_registration(
     )
     db.commit()
     return {"cancelled": True, "released_seats": released}
+
+
+class GuestUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    mobile_number: Optional[str] = Field(default=None, min_length=7, max_length=20)
+    family_details: Optional[str] = Field(default=None, max_length=500)
+    preferred_language: Optional[Literal["en", "ta", "hi"]] = None
+
+
+@router.put("/api/events/{event_id}/guests/{guest_id}")
+def update_guest_record(
+    event_id: str,
+    guest_id: str,
+    payload: GuestUpdateRequest,
+    org: Organizer = Depends(get_current_organizer),
+    db: Session = Depends(get_db),
+):
+    evt = db.query(Event).filter(Event.id == event_id).first()
+    if not evt or evt.organizer_id != org.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    guest = db.query(Guest).filter(Guest.id == guest_id, Guest.event_id == event_id).first()
+    if not guest:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guest not found")
+
+    if payload.full_name is not None:
+        guest.full_name = payload.full_name.strip()
+    if payload.mobile_number is not None:
+        norm_mobile = _normalize_mobile(payload.mobile_number)
+        if len(norm_mobile) < 7:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid mobile number required")
+        dup = (
+            db.query(Guest)
+            .filter(Guest.event_id == event_id, Guest.mobile_number == norm_mobile, Guest.id != guest_id)
+            .first()
+        )
+        if dup:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Another guest already uses this mobile number")
+        guest.mobile_number = norm_mobile
+    if payload.family_details is not None:
+        guest.family_details = payload.family_details.strip()
+    if payload.preferred_language is not None:
+        guest.preferred_language = payload.preferred_language
+
+    write_audit_log(
+        db, "ORGANIZER", org.id, "UPDATE_GUEST",
+        f"Updated guest {guest.full_name} ({guest.id})", event_id=event_id,
+    )
+    db.commit()
+    db.refresh(guest)
+    return {
+        "id": guest.id,
+        "full_name": guest.full_name,
+        "mobile_number": guest.mobile_number,
+        "family_details": guest.family_details,
+        "preferred_language": guest.preferred_language,
+        "status": guest.status,
+    }
+
+
+@router.delete("/api/events/{event_id}/guests/{guest_id}")
+def delete_guest_record(
+    event_id: str,
+    guest_id: str,
+    org: Organizer = Depends(get_current_organizer),
+    db: Session = Depends(get_db),
+):
+    from app.models.entities import Attendance, Notification, SeatAssignment
+    from app.models.thank_you_winter import ThankYouDelivery
+
+    evt = db.query(Event).filter(Event.id == event_id).first()
+    if not evt or evt.organizer_id != org.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    guest = db.query(Guest).filter(Guest.id == guest_id, Guest.event_id == event_id).first()
+    if not guest:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guest not found")
+
+    guest_name = guest.full_name
+    released = release_seats_for_guest(db, event_id, guest_id)
+    db.query(SeatAssignment).filter(SeatAssignment.guest_id == guest_id).delete()
+    db.query(Notification).filter(Notification.guest_id == guest_id).delete()
+    db.query(Attendance).filter(Attendance.guest_id == guest_id).delete()
+    db.query(ThankYouDelivery).filter(ThankYouDelivery.guest_id == guest_id).delete()
+    db.delete(guest)
+    write_audit_log(
+        db, "ORGANIZER", org.id, "DELETE_GUEST",
+        f"Deleted guest {guest_name} ({guest_id}); released {released} seat(s)", event_id=event_id,
+    )
+    db.commit()
+    return {"deleted": True, "id": guest_id, "released_seats": released}
 
 
 def _ensure_first_login_welcomes(

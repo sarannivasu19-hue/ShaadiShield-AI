@@ -1,0 +1,61 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ShaadiShield AI — Free-First Serverless Architecture (5 Lambda Functions).
+  Designed for local AWS SAM validation/invocation with least-privilege IAM policies.
+
+Globals:
+  Function:
+    Timeout: 10
+    Runtime: python3.13
+    MemorySize: 128
+    Environment:
+      Variables:
+        APP_MODE: local_demo
+
+Resources:
+  GuestRegistrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: guest_registration/
+      Handler: app.lambda_handler
+      Description: Validates guest QR registration payloads and generates guest IDs.
+
+  SeatAllocationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: seat_allocation/
+      Handler: app.lambda_handler
+      Description: Allocates consecutive seats per table with duplicate-seat prevention.
+
+  WinterAdvisoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: winter_advisory/
+      Handler: app.lambda_handler
+      Description: Evaluates winter weather conditions and generates guest safety advisories.
+      Events:
+        WinterAdvisoryApi:
+          Type: Api
+          Properties:
+            Path: /winter-advisory
+            Method: post
+
+  AnnouncementProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: announcement_processor/
+      Handler: app.lambda_handler
+      Description: Processes queued announcement batches and personalizes guest messages.
+
+  ThankYouMessageProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: thank_you_processor/
+      Handler: app.lambda_handler
+      Description: Processes Beyond the Celebration thank-you message batches.
+
+Outputs:
+  WinterAdvisoryFunction:
+    Description: "Winter Advisory Lambda Function ARN"
+    Value: !GetAtt WinterAdvisoryFunction.Arn

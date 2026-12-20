@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import uuid
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+TEST_DB = BACKEND_DIR / "test_shaadishield.db"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+if str(BACKEND_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR.parent))
+
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{TEST_DB.as_posix()}")
+os.environ.setdefault("APP_MODE", "local_demo")
 
 from app.main import app
 
@@ -196,3 +210,35 @@ def test_thank_you_and_winter_recommendations_end_to_end(client: TestClient):
     )
     assert del_res.status_code == 200
     assert del_res.json()["deleted"] is True
+
+    # 8. Weather advisory invokes AWS SAM WinterAdvisoryFunction
+    w_res = client.post(
+        f"/api/events/{evt_id}/weather",
+        headers=org_headers,
+        json={"condition": "Cold Weather", "temperature_c": 10, "source": "manual_entry"},
+    )
+    assert w_res.status_code == 200
+    adv = w_res.json()["winter_advisory"]
+    assert adv["function"] == "WinterAdvisoryFunction"
+    assert adv["uncomfortable_outdoor"] is True
+    assert adv["requires_organizer_approval"] is True
+
+    # 9. Selected-guest announcement targeting
+    ann_sel = client.post(
+        f"/api/events/{evt_id}/announcements",
+        headers=org_headers,
+        json={
+            "title": "VIP Update",
+            "message_template": "Hi {guest_name}, please meet at {table_number}.",
+            "category": "GENERAL",
+            "target_mode": "SELECTED",
+            "selected_guest_ids": [g1_id],
+        },
+    )
+    assert ann_sel.status_code == 201
+    assert ann_sel.json()["stats"]["total_recipients"] == 1
+
+    # 10. Organizer deletes the test event
+    del_evt = client.delete(f"/api/events/{evt_id}", headers=org_headers)
+    assert del_evt.status_code == 200
+    assert del_evt.json()["deleted"] is True

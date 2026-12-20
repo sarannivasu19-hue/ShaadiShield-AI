@@ -1,0 +1,7 @@
+version = 0.1
+
+[default.global.parameters]
+stack_name = "shaadishield-ai-sam"
+region = "ap-south-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"

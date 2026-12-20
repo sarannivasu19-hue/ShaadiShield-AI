@@ -1,5 +1,25 @@
 const TOKEN_ORG_KEY = "ss_org_token";
 const TOKEN_GUEST_KEY = "ss_guest_token";
+const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const WS_BASE = ((import.meta as any).env?.VITE_WS_BASE_URL || "").replace(/\/$/, "");
+
+export function getApiUrl(path: string) {
+  if (!API_BASE || path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+export function getWsUrl(path: string): string | null {
+  if (WS_BASE) {
+    return `${WS_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+  }
+  // When VITE_API_BASE_URL is set without VITE_WS_BASE_URL (e.g. Vercel serverless),
+  // disable direct WS so callers use polling-based announcement recovery.
+  if (API_BASE) {
+    return null;
+  }
+  const proto = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${window.location.host}${path.startsWith("/") ? path : `/${path}`}`;
+}
 
 export function getOrgToken() {
   return localStorage.getItem(TOKEN_ORG_KEY) || "";
@@ -26,7 +46,7 @@ async function req<T = any>(path: string, options: RequestInit = {}, token?: str
   }
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(getApiUrl(path), { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.detail || `Request failed (${res.status})`);
@@ -37,15 +57,35 @@ async function req<T = any>(path: string, options: RequestInit = {}, token?: str
 export const orgApi = {
   login: (email: string, password: string) =>
     req("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  register: (payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    organization_name: string;
+    phone?: string;
+  }) => req("/api/auth/register", { method: "POST", body: JSON.stringify(payload) }),
+  logout: () => req("/api/auth/logout", { method: "POST" }, getOrgToken()),
+  forgotPassword: (email: string) =>
+    req("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (token: string, new_password: string) =>
+    req("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, new_password }) }),
+  changePassword: (current_password: string, new_password: string) =>
+    req(
+      "/api/auth/change-password",
+      { method: "POST", body: JSON.stringify({ current_password, new_password }) },
+      getOrgToken()
+    ),
   me: () => req("/api/auth/me", {}, getOrgToken()),
   listEvents: () => req("/api/events", {}, getOrgToken()),
   createEvent: (payload: any) =>
     req("/api/events", { method: "POST", body: JSON.stringify(payload) }, getOrgToken()),
   updateEvent: (id: string, payload: any) =>
     req(`/api/events/${id}`, { method: "PUT", body: JSON.stringify(payload) }, getOrgToken()),
+  deleteEvent: (id: string) =>
+    req(`/api/events/${id}`, { method: "DELETE" }, getOrgToken()),
   eventSummary: (id: string) => req(`/api/events/${id}/summary`, {}, getOrgToken()),
   fetchQrBlob: async (id: string) => {
-    const res = await fetch(`/api/events/${id}/qr`, {
+    const res = await fetch(getApiUrl(`/api/events/${id}/qr`), {
       headers: { Authorization: `Bearer ${getOrgToken()}` },
     });
     if (!res.ok) throw new Error("Unable to generate QR code");
@@ -56,6 +96,10 @@ export const orgApi = {
     req(`/api/events/${id}/invitations`, { method: "POST", body: JSON.stringify(payload) }, getOrgToken()),
   listGuests: (id: string, search = "") =>
     req(`/api/events/${id}/guests?search=${encodeURIComponent(search)}`, {}, getOrgToken()),
+  updateGuest: (eventId: string, guestId: string, payload: any) =>
+    req(`/api/events/${eventId}/guests/${guestId}`, { method: "PUT", body: JSON.stringify(payload) }, getOrgToken()),
+  deleteGuest: (eventId: string, guestId: string) =>
+    req(`/api/events/${eventId}/guests/${guestId}`, { method: "DELETE" }, getOrgToken()),
   cancelGuest: (eventId: string, guestId: string) =>
     req(`/api/events/${eventId}/guests/${guestId}/cancel`, { method: "POST" }, getOrgToken()),
   seatingMap: (id: string) => req(`/api/events/${id}/seating`, {}, getOrgToken()),
@@ -85,16 +129,25 @@ export const orgApi = {
       { method: "POST", body: JSON.stringify({ target_language, manual_translation }) },
       getOrgToken()
     ),
+  weatherHistory: (eventId: string) =>
+    req(`/api/events/${eventId}/weather/history`, {}, getOrgToken()),
   updateWeather: (eventId: string, condition: string, temperature_c: number | null) =>
     req(
       `/api/events/${eventId}/weather`,
       { method: "POST", body: JSON.stringify({ condition, temperature_c, source: "manual_entry" }) },
       getOrgToken()
     ),
-  fetchLiveWeather: (eventId: string, latitude: number, longitude: number) =>
+  fetchLiveWeather: (eventId: string, cityOrLat: string | number, lon?: number) =>
     req(
       `/api/events/${eventId}/weather/live`,
-      { method: "POST", body: JSON.stringify({ latitude, longitude }) },
+      {
+        method: "POST",
+        body: JSON.stringify(
+          typeof cityOrLat === "string"
+            ? { city: cityOrLat }
+            : { latitude: cityOrLat, longitude: lon }
+        ),
+      },
       getOrgToken()
     ),
   attendance: (eventId: string, search = "") =>
@@ -147,6 +200,16 @@ export const orgApi = {
     req(`/api/events/${eventId}/winter-recommendations/${recId}`, { method: "PUT", body: JSON.stringify(payload) }, getOrgToken()),
   deleteWinterRecommendation: (eventId: string, recId: string) =>
     req(`/api/events/${eventId}/winter-recommendations/${recId}`, { method: "DELETE" }, getOrgToken()),
+};
+
+export const adminApi = {
+  overview: () => req("/api/admin/overview", {}, getOrgToken()),
+  updateAccountStatus: (orgId: string, is_active: boolean) =>
+    req(
+      `/api/admin/organizers/${orgId}/status`,
+      { method: "PATCH", body: JSON.stringify({ is_active }) },
+      getOrgToken()
+    ),
 };
 
 export const guestApi = {

@@ -11,11 +11,17 @@ from app.config import get_settings
 
 settings = get_settings()
 
-is_sqlite = settings.database_url.startswith("sqlite")
+raw_db_url = settings.database_url
+if raw_db_url.startswith("postgres://"):
+    raw_db_url = "postgresql+psycopg://" + raw_db_url[len("postgres://"):]
+elif raw_db_url.startswith("postgresql://"):
+    raw_db_url = "postgresql+psycopg://" + raw_db_url[len("postgresql://"):]
+
+is_sqlite = raw_db_url.startswith("sqlite")
 connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
 
 engine = create_engine(
-    settings.database_url,
+    raw_db_url,
     connect_args=connect_args,
     pool_pre_ping=True,
     future=True,
@@ -52,6 +58,17 @@ def _apply_safe_sqlite_migrations() -> None:
         return
 
     alterations = {
+        "organizers": [
+            ("username", "VARCHAR(80)"),
+            ("role", "VARCHAR(24) DEFAULT 'ORGANIZER'"),
+            ("is_active", "BOOLEAN DEFAULT 1"),
+            ("must_change_password", "BOOLEAN DEFAULT 0"),
+            ("token_version", "INTEGER DEFAULT 0"),
+            ("email_verified", "BOOLEAN DEFAULT 0"),
+            ("verification_token", "VARCHAR(128)"),
+            ("reset_token", "VARCHAR(128)"),
+            ("reset_token_expires_at", "DATETIME"),
+        ],
         "events": [
             ("bride_father_name", "VARCHAR(120)"),
             ("bride_mother_name", "VARCHAR(120)"),
@@ -96,6 +113,17 @@ def _apply_safe_sqlite_migrations() -> None:
                     conn.exec_driver_sql(
                         f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"
                     )
+
+        indexes = [
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_organizers_username ON organizers (username)",
+            "CREATE INDEX IF NOT EXISTS ix_events_organizer_id ON events (organizer_id)",
+            "CREATE INDEX IF NOT EXISTS ix_guests_event_id ON guests (event_id)",
+            "CREATE INDEX IF NOT EXISTS ix_notifications_guest_id ON notifications (guest_id)",
+            "CREATE INDEX IF NOT EXISTS ix_weather_advisories_event_id ON weather_advisories (event_id)",
+            "CREATE INDEX IF NOT EXISTS ix_thank_you_deliveries_guest_id ON thank_you_deliveries (guest_id)",
+        ]
+        for idx_sql in indexes:
+            conn.exec_driver_sql(idx_sql)
 
 
 def init_db() -> None:

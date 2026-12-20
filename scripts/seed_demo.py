@@ -83,10 +83,18 @@ def seed_database(db: Session | None = None) -> None:
                 password_hash=hash_password("Demo@12345"),
                 organization_name="ShaadiShield Royal Celebrations",
                 phone="+91-90000-10001",
+                role="ORGANIZER",
+                is_active=True,
+                email_verified=True,
                 is_demo=True,
             )
             db.add(org)
             db.flush()
+
+        # 1B. Default Administrator from environment variables (never hardcoded)
+        from app.api.auth import ensure_default_admin
+
+        ensure_default_admin(db)
 
         # 2. Demo Event EVT1001
         evt = db.query(Event).filter(Event.id == "EVT1001").first()

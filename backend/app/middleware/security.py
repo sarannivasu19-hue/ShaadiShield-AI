@@ -17,10 +17,46 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database.session import get_db
-from app.models.entities import AuditLog, Guest, Organizer
+from app.database.session import SessionLocal, get_db
+from app.models.entities import AuditLog, Guest, Organizer, RevokedToken
 
 bearer_scheme = HTTPBearer(auto_error=False)
+_REVOKED_TOKENS_LOCK = threading.Lock()
+_REVOKED_TOKENS: set[str] = set()
+
+
+def revoke_token(token: str) -> None:
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with _REVOKED_TOKENS_LOCK:
+        _REVOKED_TOKENS.add(digest)
+    db = SessionLocal()
+    try:
+        if not db.query(RevokedToken).filter(RevokedToken.token_hash == digest).first():
+            db.add(RevokedToken(token_hash=digest))
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def is_token_revoked(token: str) -> bool:
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with _REVOKED_TOKENS_LOCK:
+        if digest in _REVOKED_TOKENS:
+            return True
+    db = SessionLocal()
+    try:
+        exists = db.query(RevokedToken.token_hash).filter(RevokedToken.token_hash == digest).first()
+        if exists:
+            with _REVOKED_TOKENS_LOCK:
+                _REVOKED_TOKENS.add(digest)
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        db.close()
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -57,14 +93,20 @@ def create_access_token(payload: Dict[str, Any], expires_in: int = 86400 * 7) ->
     settings = get_settings()
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
-    body = {**payload, "iat": now, "exp": now + expires_in}
+    body = {**payload, "token_type": payload.get("token_type", "access"), "jti": uuid.uuid4().hex[:12], "iat": now, "exp": now + expires_in}
     h = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     p = _b64url_encode(json.dumps(body, separators=(",", ":")).encode("utf-8"))
     sig = hmac.new(settings.app_secret_key.encode("utf-8"), f"{h}.{p}".encode("ascii"), hashlib.sha256).digest()
     return f"{h}.{p}.{_b64url_encode(sig)}"
 
 
+def create_refresh_token(payload: Dict[str, Any], expires_in: int = 86400 * 30) -> str:
+    return create_access_token({**payload, "token_type": "refresh"}, expires_in=expires_in)
+
+
 def decode_access_token(token: str) -> Dict[str, Any]:
+    if is_token_revoked(token):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been logged out")
     settings = get_settings()
     parts = token.split(".")
     if len(parts) != 3:
@@ -94,12 +136,40 @@ def get_current_organizer(
     if not credentials or not credentials.credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Organizer authentication required")
     claims = decode_access_token(credentials.credentials)
-    if claims.get("role") != "ORGANIZER":
+    if claims.get("role") not in ("ORGANIZER", "ADMIN"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organizer access only")
     org = db.query(Organizer).filter(Organizer.id == claims.get("sub")).first()
     if not org:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Organizer account not found")
+    if not org.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated")
+    if int(claims.get("tv", 0)) != int(org.token_version or 0):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session invalidated; please sign in again")
     return org
+
+
+def get_current_admin(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> Organizer:
+    if not credentials or not credentials.credentials:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Administrator authentication required")
+    claims = decode_access_token(credentials.credentials)
+    if claims.get("role") != "ADMIN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform Administrator access only")
+    admin = db.query(Organizer).filter(Organizer.id == claims.get("sub")).first()
+    if not admin or admin.role != "ADMIN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform Administrator access only")
+    if not admin.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator account is deactivated")
+    if int(claims.get("tv", 0)) != int(admin.token_version or 0):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session invalidated; please sign in again")
+    if admin.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password change required on first login",
+        )
+    return admin
 
 
 def get_current_guest(

@@ -346,7 +346,7 @@ export function OrganizerThankYouWinterSection({ event, guests }: Props) {
       <div className="bg-gradient-to-r from-royal-950 via-royal-900 to-royal-950 text-white rounded-2xl p-6 shadow-sm border border-gold-500/30 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 text-xs uppercase tracking-widest text-gold-400 font-semibold">
-            <HeartHandshake className="w-4 h-4" /> Post-Wedding &amp; Seasonal Hospitality
+            <HeartHandshake className="w-4 h-4" /> Beyond the Celebration — The wedding ends. The memories continue.
           </div>
           <h2 className="text-2xl font-bold font-serif mt-1">
             Thank You &amp; Guest Appreciation

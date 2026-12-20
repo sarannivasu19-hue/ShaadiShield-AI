@@ -21,7 +21,7 @@ import {
   Navigation,
   Clock,
 } from "lucide-react";
-import { getGuestToken, guestApi, setGuestToken } from "../services/api";
+import { getGuestToken, getWsUrl, guestApi, setGuestToken } from "../services/api";
 import {
   AnnouncementItem,
   GuestThankYouItem,
@@ -99,43 +99,81 @@ export default function GuestDashboardPage() {
     return () => window.clearInterval(timer);
   }, [tab, loadChat]);
 
-  // Real-time WebSocket connection for instant broadcasts
+  // Real-time WebSocket connection with automatic reconnect & HTTP polling fallback
   useEffect(() => {
     const eventId = dash?.event?.id;
     const token = getGuestToken();
     if (!eventId || !token) return;
 
-    const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const wsUrl = `${proto}://${window.location.host}/ws/events/${eventId}?token=${encodeURIComponent(
-      token
-    )}`;
-    const ws = new WebSocket(wsUrl);
+    const wsUrl = getWsUrl(`/ws/events/${eventId}?token=${encodeURIComponent(token)}`);
+    let ws: WebSocket | null = null;
+    let pollTimer: number | undefined;
+    let reconnectTimer: number | undefined;
+    let closedByCleanup = false;
 
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === "ANNOUNCEMENT") {
-          setLiveBanner(`New announcement: ${msg.title}`);
-          setTimeout(() => setLiveBanner(""), 5000);
-          loadData();
-        } else if (msg.type === "PRIVATE_MESSAGE") {
-          setLiveBanner("New reply from Event Organizer");
-          setTimeout(() => setLiveBanner(""), 5000);
-          loadChat();
-        } else if (msg.type === "THANK_YOU_RECEIVED") {
-          setLiveBanner(`New Thank-You Message: ${msg.title}`);
-          setTimeout(() => setLiveBanner(""), 5000);
-          loadData();
-        }
-      } catch {
-        // ignore
-      }
+    const startPolling = () => {
+      if (pollTimer) return;
+      pollTimer = window.setInterval(() => {
+        loadData();
+        loadChat();
+      }, 8000);
     };
 
-    return () => ws.close();
-  }, [dash?.event?.id, loadData]);
+    const connectWs = () => {
+      if (!wsUrl || closedByCleanup) {
+        startPolling();
+        return;
+      }
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        setWsConnected(true);
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+        loadData();
+      };
+      ws.onclose = () => {
+        setWsConnected(false);
+        startPolling();
+        if (!closedByCleanup) {
+          reconnectTimer = window.setTimeout(connectWs, 5000);
+        }
+      };
+      ws.onerror = () => {
+        setWsConnected(false);
+        startPolling();
+      };
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === "ANNOUNCEMENT") {
+            setLiveBanner(`New announcement: ${msg.title}`);
+            setTimeout(() => setLiveBanner(""), 5000);
+            loadData();
+          } else if (msg.type === "PRIVATE_MESSAGE") {
+            setLiveBanner("New reply from Event Organizer");
+            setTimeout(() => setLiveBanner(""), 5000);
+            loadChat();
+          } else if (msg.type === "THANK_YOU_RECEIVED") {
+            setLiveBanner(`New Thank-You Message: ${msg.title}`);
+            setTimeout(() => setLiveBanner(""), 5000);
+            loadData();
+          }
+        } catch {
+          // ignore
+        }
+      };
+    };
+
+    connectWs();
+    return () => {
+      closedByCleanup = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [dash?.event?.id, loadData, loadChat]);
 
   async function markRead(notificationId?: string) {
     if (!notificationId) return;

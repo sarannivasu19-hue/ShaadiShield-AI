@@ -31,7 +31,12 @@ class Settings:
             "PUBLIC_FRONTEND_URL", "http://localhost:5174"
         ).rstrip("/")
 
-        self.upload_dir: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))
+        default_upload = (
+            "/tmp/shaadishield_uploads"
+            if os.getenv("VERCEL")
+            else str(BASE_DIR / "uploads")
+        )
+        self.upload_dir: Path = Path(os.getenv("UPLOAD_DIR", default_upload))
         self.upload_dir.mkdir(parents=True, exist_ok=True)
 
         # Weather
@@ -53,6 +58,18 @@ class Settings:
         self.aws_sns_topic_arn: str = os.getenv("AWS_SNS_TOPIC_ARN", "")
         self.aws_cognito_user_pool_id: str = os.getenv("AWS_COGNITO_USER_POOL_ID", "")
         self.aws_cognito_client_id: str = os.getenv("AWS_COGNITO_CLIENT_ID", "")
+        self.aws_dynamodb_table: str = os.getenv("AWS_DYNAMODB_TABLE", "")
+        self.aws_cloudwatch_log_group: str = os.getenv("AWS_CLOUDWATCH_LOG_GROUP", "")
+
+        # Initial default administrator (loaded from env; never hardcoded)
+        self.default_admin_username: str = os.getenv("DEFAULT_ADMIN_USERNAME", "").strip()
+        self.default_admin_password: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
+
+        if (
+            self.app_mode == "production"
+            and self.app_secret_key == "dev-only-shaadishield-secret-change-in-production"
+        ):
+            raise RuntimeError("APP_SECRET_KEY must be set to a strong secret in production mode.")
 
 
 @lru_cache(maxsize=1)

@@ -30,6 +30,7 @@ from scripts.seed_demo import seed_database
 
 @pytest.fixture(autouse=True, scope="module")
 def setup_test_db():
+    engine.dispose()
     if TEST_DB.exists():
         TEST_DB.unlink()
     Base.metadata.create_all(bind=engine)

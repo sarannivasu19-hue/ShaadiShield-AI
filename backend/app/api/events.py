@@ -196,6 +196,31 @@ def update_event(
     return _serialize_event(evt)
 
 
+@router.delete("/{event_id}")
+def delete_event(
+    event_id: str,
+    org: Organizer = Depends(get_current_organizer),
+    db: Session = Depends(get_db),
+):
+    from app.models.entities import SeatAssignment, Notification, AuditLog
+    from app.models.thank_you_winter import ThankYouDelivery, ThankYouMessage, WinterPlaceRecommendation
+
+    evt = _get_owned_event(db, event_id, org.id)
+    evt_name = evt.name
+    db.query(SeatAssignment).filter(SeatAssignment.event_id == event_id).delete()
+    db.query(Notification).filter(Notification.event_id == event_id).delete()
+    db.query(Attendance).filter(Attendance.event_id == event_id).delete()
+    db.query(ThankYouDelivery).filter(ThankYouDelivery.event_id == event_id).delete()
+    db.query(ThankYouMessage).filter(ThankYouMessage.event_id == event_id).delete()
+    db.query(WinterPlaceRecommendation).filter(WinterPlaceRecommendation.event_id == event_id).delete()
+    db.query(AuditLog).filter(AuditLog.event_id == event_id).delete()
+    db.delete(evt)
+    db.flush()
+    write_audit_log(db, "ORGANIZER", org.id, "DELETE_EVENT", f"Deleted event {event_id} ({evt_name})")
+    db.commit()
+    return {"deleted": True, "id": event_id}
+
+
 @router.get("/{event_id}/summary")
 def get_event_summary(
     event_id: str,
@@ -204,6 +229,11 @@ def get_event_summary(
 ):
     evt = _get_owned_event(db, event_id, org.id)
     total_invitations = db.query(Invitation).filter(Invitation.event_id == evt.id).count()
+    pending_invitations = (
+        db.query(Invitation)
+        .filter(Invitation.event_id == evt.id, Invitation.status == "INVITED")
+        .count()
+    )
     confirmed_registrations = (
         db.query(Guest)
         .filter(Guest.event_id == evt.id, Guest.status.in_(["CONFIRMED", "CHECKED_IN"]))
@@ -241,6 +271,7 @@ def get_event_summary(
         "event": _serialize_event(evt),
         "metrics": {
             "total_invitations": total_invitations,
+            "pending_invitations": pending_invitations,
             "confirmed_registrations": confirmed_registrations,
             "total_registered_attendees": int(total_registered_attendees),
             "checked_in_groups": checked_in_groups,

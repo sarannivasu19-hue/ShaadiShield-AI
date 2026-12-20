@@ -14,7 +14,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.api import attendance, auth, chat, communications, events, guests, seating, thank_you_winter
+from app.api import admin, attendance, auth, chat, communications, events, guests, seating, thank_you_winter
 from app.config import get_settings
 from app.database.session import SessionLocal, init_db
 from app.middleware.security import decode_access_token
@@ -27,6 +27,11 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    db = SessionLocal()
+    try:
+        auth.ensure_default_admin(db)
+    finally:
+        db.close()
     if settings.app_mode == "local_demo":
         from scripts.seed_demo import seed_database
 
@@ -50,6 +55,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(events.router)
 app.include_router(guests.router)
 app.include_router(seating.router)

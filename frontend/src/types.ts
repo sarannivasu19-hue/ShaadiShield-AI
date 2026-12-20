@@ -48,6 +48,7 @@ export interface WeddingEvent {
 
 export interface EventMetrics {
   total_invitations: number;
+  pending_invitations?: number;
   confirmed_registrations: number;
   total_registered_attendees: number;
   checked_in_groups: number;

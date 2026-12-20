@@ -11,15 +11,16 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { getOrgToken, orgApi } from "../../services/api";
-import { AnnouncementItem, WeddingEvent } from "../../types";
+import { AnnouncementItem, GuestRecord, WeddingEvent } from "../../types";
 
 interface Props {
   event: WeddingEvent;
   announcements: AnnouncementItem[];
+  guests?: GuestRecord[];
   onRefresh: () => void;
 }
 
-export function CommunicationCenterSection({ event, announcements, onRefresh }: Props) {
+export function CommunicationCenterSection({ event, announcements, guests = [], onRefresh }: Props) {
   const [autoWelcomeEnabled, setAutoWelcomeEnabled] = useState(event.auto_welcome_enabled);
   const [commonWelcomeMsg, setCommonWelcomeMsg] = useState(
     event.common_welcome_message ||
@@ -33,6 +34,8 @@ export function CommunicationCenterSection({ event, announcements, onRefresh }: 
     "Welcome, {guest_name}! Please proceed to {table_number} (Seats: {seat_numbers}) for {event_name}."
   );
   const [category, setCategory] = useState<"GENERAL" | "WELCOME">("WELCOME");
+  const [targetMode, setTargetMode] = useState<"ALL" | "SELECTED">("ALL");
+  const [selectedGuestIds, setSelectedGuestIds] = useState<string[]>([]);
   const [previews, setPreviews] = useState<any[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
@@ -86,6 +89,8 @@ export function CommunicationCenterSection({ event, announcements, onRefresh }: 
         message_template: template,
         category,
         is_personalized: template.includes("{"),
+        target_mode: targetMode,
+        selected_guest_ids: targetMode === "SELECTED" ? selectedGuestIds : undefined,
       });
       setStatusMsg(
         `Broadcast sent to ${res.stats.total_recipients} confirmed guest(s): ${res.stats.delivered_realtime} delivered live via WebSocket, ${res.stats.queued_offline} queued for offline guests.`
@@ -166,7 +171,7 @@ export function CommunicationCenterSection({ event, announcements, onRefresh }: 
         </div>
 
         <form onSubmit={handleBroadcast} className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <input
               required
               value={title}
@@ -182,7 +187,41 @@ export function CommunicationCenterSection({ event, announcements, onRefresh }: 
               <option value="WELCOME">Personalized Welcome</option>
               <option value="GENERAL">General Announcement</option>
             </select>
+            <select
+              value={targetMode}
+              onChange={(e) => setTargetMode(e.target.value as "ALL" | "SELECTED")}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            >
+              <option value="ALL">All Confirmed Guests</option>
+              <option value="SELECTED">Selected Guests</option>
+            </select>
           </div>
+
+          {targetMode === "SELECTED" && (
+            <div className="p-3 rounded-xl bg-ivory border border-slate-200 max-h-36 overflow-y-auto space-y-1.5">
+              <div className="text-xs font-semibold text-royal-950">Select Target Guests:</div>
+              {guests.length === 0 ? (
+                <p className="text-xs text-slate-500">No registered guests yet.</p>
+              ) : (
+                guests.map((g) => (
+                  <label key={g.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedGuestIds.includes(g.id)}
+                      onChange={(e) =>
+                        setSelectedGuestIds((prev) =>
+                          e.target.checked ? [...prev, g.id] : prev.filter((id) => id !== g.id)
+                        )
+                      }
+                    />
+                    <span>
+                      <strong>{g.full_name}</strong> ({g.seating.primary_table})
+                    </span>
+                  </label>
+                ))
+              )}
+            </div>
+          )}
 
           <div>
             <textarea
@@ -659,6 +698,16 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const [advisory, setAdvisory] = useState<any>(null);
+  const [cityQuery, setCityQuery] = useState("Chennai");
+  const [history, setHistory] = useState<any[]>([]);
+
+  useEffect(() => {
+    orgApi
+      .weatherHistory(event.id)
+      .then((res) => setHistory(res.advisories || []))
+      .catch(() => {});
+  }, [event.id, event.weather_updated_at]);
 
   async function handleUpdateManual() {
     setError("");
@@ -667,6 +716,7 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
       const res = await orgApi.updateWeather(event.id, condition, tempC ? Number(tempC) : null);
       setSuggestion(res.suggested_announcement);
       setMessage(res.suggested_announcement);
+      setAdvisory(res.winter_advisory || null);
       onRefresh();
     } catch (err: any) {
       setError(err.message);
@@ -677,11 +727,15 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
     setError("");
     setStatusMsg("");
     try {
-      const res = await orgApi.fetchLiveWeather(event.id, 13.0827, 80.2707);
+      const res = await orgApi.fetchLiveWeather(event.id, cityQuery.trim() || "Chennai");
       setCondition(res.condition);
       setTempC(String(res.temperature_c));
       setSuggestion(res.suggested_announcement);
       setMessage(res.suggested_announcement);
+      setAdvisory(res.winter_advisory || null);
+      if (res.resolved_location) {
+        setStatusMsg(`Live Open-Meteo weather loaded for ${res.resolved_location}: ${res.condition} (${res.temperature_c}°C).`);
+      }
       onRefresh();
     } catch (err: any) {
       setError(err.message);
@@ -730,7 +784,7 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
         <select
           value={condition}
           onChange={(e) => setCondition(e.target.value)}
@@ -750,6 +804,13 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
           placeholder="Temperature (°C)"
           className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
         />
+        <input
+          type="text"
+          value={cityQuery}
+          onChange={(e) => setCityQuery(e.target.value)}
+          placeholder="City for Live Open-Meteo (e.g. Ooty)"
+          className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+        />
         <div className="flex gap-2">
           <button
             onClick={handleUpdateManual}
@@ -761,10 +822,28 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
             onClick={handleFetchLive}
             className="px-3 py-2 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
           >
-            Live API
+            Live Open-Meteo
           </button>
         </div>
       </div>
+
+      {advisory && (
+        <div className="p-4 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase text-royal-900">
+              AWS SAM {advisory.function} ({advisory.execution_mode})
+            </span>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white border border-sky-300 text-royal-900">
+              Severity: {advisory.severity} • Outdoor Uncomfortable: {advisory.uncomfortable_outdoor ? "Yes" : "No"}
+            </span>
+          </div>
+          <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
+            {(advisory.recommendations || []).map((rec: string, idx: number) => (
+              <li key={idx}>{rec}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {suggestion && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
@@ -788,6 +867,26 @@ export function WeatherAlertsSection({ event, onRefresh }: { event: WeddingEvent
 
       {error && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg">{error}</div>}
       {statusMsg && <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-lg">{statusMsg}</div>}
+
+      {history.length > 0 && (
+        <div className="pt-4 border-t border-slate-200 space-y-2">
+          <div className="text-xs font-bold uppercase text-slate-600">
+            Weather Advisory History ({history.length})
+          </div>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            {history.map((h) => (
+              <div key={h.id} className="p-2.5 rounded-lg bg-ivory border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>{h.condition}</strong>
+                  {h.temperature_c !== null && ` (${h.temperature_c}°C)`}
+                  {h.resolved_location && ` — ${h.resolved_location}`} • Severity: <strong>{h.severity}</strong>
+                </div>
+                <span className="text-slate-500">{new Date(h.created_at).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,49 +1,65 @@
-# ShaadiShield AI — Smart Wedding Guest Management & Communication Platform
+# ShaadiShield AI — Winter Hacks 2026
 
-ShaadiShield AI is a full-stack, working wedding management prototype where **one Organizer** can create wedding events, generate **one unique QR code per event**, automatically allocate **individual consecutive seats**, and broadcast **real-time personalized text, voice, translated, and weather-triggered announcements** to all confirmed Guests simultaneously.
+> **Every Guest. Every Moment. One Seamless Celebration.**
 
-## 1. Architecture
-- **Frontend (`frontend/`)**: React 18, TypeScript, Vite, Tailwind CSS, React Router, TanStack Query, Lucide Icons.
-- **Backend (`backend/`)**: Python, FastAPI, SQLAlchemy 2, Pydantic, WebSockets, QR code generation (`qrcode` + Pillow).
-- **Database**: SQLite in Local Demo Mode (`shaadishield.db`), PostgreSQL/Aurora-compatible schema with 15 relational tables (`organizers`, `events`, `invitations`, `guests`, `guest_members`, `tables`, `seats`, `seat_assignments`, `announcements`, `voice_messages`, `transcriptions`, `translations`, `notifications`, `attendance`, `audit_logs`).
-- **AWS Adapters (`backend/app/services/adapters.py`)**: `S3StorageService`, `TranscriptionService`, `TranslationService`, `WeatherService`, `NotificationService`, and `QueueService` — runs in Local Demo Mode with zero AWS credentials required.
+ShaadiShield AI is a full-stack, winter-aware wedding guest management and communication platform built on FastAPI, React, TypeScript, SQLAlchemy, WebSockets, Open-Meteo, and an AWS SAM serverless `WinterAdvisoryFunction`.
 
-## 2. Demo Credentials & URLs
-- **Frontend**: `http://localhost:5174`
-- **Backend API & Docs**: `http://127.0.0.1:8001/docs`
-- **Demo Organizer Login**: `organizer@shaadishield.com` / `Demo@12345`
-- **Demo Event**: `EVT1001` — *Arun & Priya Wedding* (10 tables × 10 seats = 100 seats, 15 seeded Guests)
-- **Demo Guest QR Registration Link**: `http://localhost:5174/register/EVT1001?token=evt1001-arun-priya-demo`
+---
 
-## 3. Running Locally
+## 1. Problem Statement
+Indian and destination winter weddings often face fragmented guest registration, manual seat allocation errors, delayed announcements across large venues, uncoordinated winter weather disruptions, and no structured post-wedding appreciation or local winter sightseeing guidance for guests.
+
+## 2. Proposed Solution
+ShaadiShield AI unifies the entire wedding guest lifecycle around **one secure QR code per event**:
+- **Atomic Seat Allocation**: Concurrent-safe consecutive seat assignment with manual reassignment and duplicate prevention.
+- **Real-Time Communication**: WebSocket-powered personalized broadcasts (`{guest_name}`, `{table_number}`, `{seat_numbers}`), selected-guest targeting, scheduled announcements, and private guest-organizer chat.
+- **Voice Announcements**: Browser `MediaRecorder` recording, local audio storage, playback in guest dashboards, and honest manual/editable transcripts (English, Tamil, Hindi).
+- **Winter Weather Intelligence + AWS SAM**: Free Open-Meteo forecast retrieval + `WinterAdvisoryFunction` Lambda evaluation with mandatory Organizer approval before alerting guests.
+- **Beyond the Celebration**: *"The wedding ends. The memories continue."* — Post-wedding Thank You & Guest Appreciation keepsakes (with wedding photos & delivery tracking) and curated Winter Experience Recommendations with map directions.
+
+## 3. Technology Stack
+- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Lucide Icons, React Router, TanStack Query
+- **Backend**: Python 3.13, FastAPI, SQLAlchemy 2, Pydantic, WebSockets, `qrcode`, Pillow
+- **Database**: SQLite (`shaadishield.db`) for local development; PostgreSQL-compatible SQLAlchemy schema
+- **Serverless / Cloud Adapters**: AWS SAM (`aws-sam/template.yaml`, `WinterAdvisoryFunction`), optional adapters for Amazon Cognito, S3, DynamoDB, SQS, SNS
+
+## 4. Features
+- Organizer Dashboard with live analytics, pending/confirmed/checked-in guest counts, seat occupancy bars, weather advisory, and recent activity.
+- Event Management (create, edit, delete with confirmation, single QR code per event).
+- QR Guest Registration, automatic consecutive seat allocation, and manual seat reassignment.
+- Communication Center (`CREATED`, `QUEUED`, `DELIVERED`, `READ`, `FAILED` tracking, selected-guest targeting, scheduling, WebSockets).
+- Voice Announcements (browser `MediaRecorder` + audio upload + manual transcripts).
+- Winter Weather Intelligence (Open-Meteo + AWS SAM `WinterAdvisoryFunction` + Organizer approval).
+- Beyond the Celebration (Thank You & Guest Appreciation + Winter Experience Recommendations).
+- Attendance Management (manual & QR check-in with duplicate prevention).
+- Reports & CSV Exports (Guests, Attendance, Seating, Announcements, Engagement).
+
+## 5. Installation & Local Execution
 
 ### Backend (Port 8001)
 ```powershell
-cd shaadishield-ai\backend
-.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8001
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
-The database initializes and seeds automatically on first startup in `APP_MODE=local_demo`.
 
 ### Frontend (Port 5174)
 ```powershell
-cd shaadishield-ai\frontend
+cd frontend
 npm install
 npm run dev
 ```
 
-### Automated Tests (Tests 1–16)
-```powershell
-cd shaadishield-ai\backend
-.\.venv\Scripts\pytest.exe -v
-```
+### Demo Credentials
+- **Frontend**: `http://localhost:5174`
+- **API Docs**: `http://127.0.0.1:8001/docs`
+- **Demo Organizer**: `organizer@shaadishield.com` / `Demo@12345`
+- **Demo QR Link**: `http://localhost:5174/register/EVT1001?token=evt1001-arun-priya-demo`
 
-## 4. Core Workflows
-1. **Single Event QR Code**: Organizer opens **QR Registration** to view, download, copy, or preview the unique event QR. Zero Guest PII is stored inside the QR.
-2. **Guest Registration & Seat Allocation**: Scanning the QR opens `/register/{eventId}?token=...`. Confirming registration creates individual `guest_members` rows and atomically runs `allocate_seats_for_guest` (prefers consecutive seats at the same table, mutex-locked for SQLite and `SELECT ... FOR UPDATE` for PostgreSQL).
-3. **Personalized Broadcasts & WebSockets**: In **Communication Center**, Organizer uses `{guest_name}`, `{table_number}`, `{seat_numbers}`, and `{event_name}` placeholders, previews personalized text, and broadcasts live over `/ws/events/{event_id}`. Offline guests retrieve queued messages when returning.
-4. **Voice Announcements**: Record audio via browser MediaRecorder API or upload an audio file. Clearly labelled demo mode lets the Organizer supply/edit the transcript (no fabricated AI transcripts).
-5. **Weather Alerts**: Manual weather entry or optional live Open-Meteo lookup generates a suggested advisory. **Organizer approval is strictly required** before broadcasting.
-6. **Attendance Check-In**: Reception staff search by name/mobile and check guests in (duplicate check-ins rejected with `409 Conflict`).
+## 6. AWS Integration (Free-First)
+See [AWS_SETUP.md](AWS_SETUP.md) for full details on `aws-sam/template.yaml`, `WinterAdvisoryFunction`, local invocation, and optional cloud adapters (requiring zero AWS credentials locally).
 
-## 5. Enabling AWS Mode (Optional)
-Copy `.env.example` to `.env` and configure `APP_MODE=aws`, `DATABASE_URL` (Aurora PostgreSQL), `STORAGE_PROVIDER=s3`, `TRANSCRIPTION_PROVIDER=aws_transcribe`, `TRANSLATION_PROVIDER=aws_translate`, `NOTIFICATION_PROVIDER=aws_sns`, and `AWS_SQS_QUEUE_URL`.
+## 7. Architecture
+See [ARCHITECTURE.md](ARCHITECTURE.md) for system architecture, database schema, security controls, and WebSocket flows.
+
+## 8. AI Coding Assistant Disclosure
+AI coding assistants (Antigravity / Gemini) were used to assist with code structuring, refactoring, test generation, and documentation during development. All code, tests, and local runtime behavior were verified directly.
