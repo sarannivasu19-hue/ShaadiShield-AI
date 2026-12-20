@@ -21,7 +21,7 @@ import {
   Navigation,
   Clock,
 } from "lucide-react";
-import { getGuestToken, getWsUrl, guestApi, setGuestToken } from "../services/api";
+import { getApiUrl, getGuestToken, getWsUrl, guestApi, setGuestToken } from "../services/api";
 import {
   AnnouncementItem,
   GuestThankYouItem,
@@ -374,7 +374,7 @@ export default function GuestDashboardPage() {
                     >
                       {ty.photo_url && (
                         <img
-                          src={ty.photo_url}
+                          src={getApiUrl(ty.photo_url)}
                           alt={`${ty.bride_name} and ${ty.groom_name}`}
                           className="w-full max-h-72 object-cover"
                         />
@@ -484,7 +484,7 @@ export default function GuestDashboardPage() {
                         <div>
                           {r.photo_url && (
                             <img
-                              src={r.photo_url}
+                              src={getApiUrl(r.photo_url)}
                               alt={r.place_name}
                               className="w-full h-44 object-cover"
                             />
@@ -634,7 +634,7 @@ export default function GuestDashboardPage() {
                   {a.voice && (
                     <audio
                       controls
-                      src={`${a.voice.audio_url}?token=${encodeURIComponent(getGuestToken())}`}
+                      src={getApiUrl(`${a.voice.audio_url}?token=${encodeURIComponent(getGuestToken())}`)}
                       className="w-full mt-2"
                     />
                   )}
@@ -744,7 +744,7 @@ export default function GuestDashboardPage() {
                   </div>
                   <audio
                     controls
-                    src={`${v.voice?.audio_url}?token=${encodeURIComponent(getGuestToken())}`}
+                    src={getApiUrl(`${v.voice?.audio_url}?token=${encodeURIComponent(getGuestToken())}`)}
                     className="w-full"
                   />
                   {v.voice?.transcript && (

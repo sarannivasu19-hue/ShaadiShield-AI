@@ -15,7 +15,7 @@ load_dotenv(BASE_DIR / ".env")
 
 class Settings:
     def __init__(self) -> None:
-        self.app_mode: str = os.getenv("APP_MODE", "local")
+        self.app_mode: str = os.getenv("APP_MODE", "local").strip().lower()
         self.app_secret_key: str = os.getenv(
             "APP_SECRET_KEY", "dev-only-shaadishield-secret-change-in-production"
         )
@@ -26,7 +26,7 @@ class Settings:
             "CORS_ORIGINS",
             "http://localhost:5174,http://127.0.0.1:5174,http://localhost:5173,http://127.0.0.1:5173",
         )
-        self.cors_origins: List[str] = [o.strip() for o in raw_origins.split(",") if o.strip()]
+        self.cors_origins: List[str] = [o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip()]
         self.public_frontend_url: str = os.getenv(
             "PUBLIC_FRONTEND_URL", "http://localhost:5174"
         ).rstrip("/")

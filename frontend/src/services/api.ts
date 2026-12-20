@@ -1,10 +1,22 @@
 const TOKEN_ORG_KEY = "ss_org_token";
 const TOKEN_GUEST_KEY = "ss_guest_token";
-const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || "").replace(/\/$/, "");
-const WS_BASE = ((import.meta as any).env?.VITE_WS_BASE_URL || "").replace(/\/$/, "");
+const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "")
+  .replace(/\/api$/, "");
+const WS_BASE = ((import.meta as any).env?.VITE_WS_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
 
 export function getApiUrl(path: string) {
-  if (!API_BASE || path.startsWith("http://") || path.startsWith("https://")) return path;
+  if (
+    !API_BASE ||
+    path.startsWith("http://") ||
+    path.startsWith("https://") ||
+    path.startsWith("data:")
+  ) {
+    return path;
+  }
   return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
@@ -12,10 +24,13 @@ export function getWsUrl(path: string): string | null {
   if (WS_BASE) {
     return `${WS_BASE}${path.startsWith("/") ? path : `/${path}`}`;
   }
-  // When VITE_API_BASE_URL is set without VITE_WS_BASE_URL (e.g. Vercel serverless),
-  // disable direct WS so callers use polling-based announcement recovery.
   if (API_BASE) {
-    return null;
+    // Vercel serverless functions do not support persistent WebSockets; use polling fallback.
+    if (API_BASE.includes(".vercel.app")) {
+      return null;
+    }
+    const wsBase = API_BASE.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+    return `${wsBase}${path.startsWith("/") ? path : `/${path}`}`;
   }
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   return `${proto}://${window.location.host}${path.startsWith("/") ? path : `/${path}`}`;

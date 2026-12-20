@@ -10,7 +10,7 @@ import {
   CheckCircle2,
   RotateCcw,
 } from "lucide-react";
-import { getOrgToken, orgApi } from "../../services/api";
+import { getApiUrl, getOrgToken, orgApi } from "../../services/api";
 import { AnnouncementItem, GuestRecord, WeddingEvent } from "../../types";
 
 interface Props {
@@ -674,7 +674,7 @@ export function VoiceAnnouncementsSection({ event, announcements, onRefresh }: P
               </div>
               <audio
                 controls
-                src={`${v.voice?.audio_url}?token=${encodeURIComponent(orgToken)}`}
+                src={getApiUrl(`${v.voice?.audio_url}?token=${encodeURIComponent(orgToken)}`)}
                 className="w-full"
               />
               <div className="text-xs bg-white p-2.5 rounded border border-slate-200">

@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { orgApi } from "../../services/api";
+import { getApiUrl, orgApi } from "../../services/api";
 import {
   GuestRecord,
   ThankYouMessageItem,
@@ -582,7 +582,7 @@ export function OrganizerThankYouWinterSection({ event, guests }: Props) {
               </div>
               {tyForm.photo_url && (
                 <img
-                  src={tyForm.photo_url}
+                  src={getApiUrl(tyForm.photo_url)}
                   alt="Wedding keepsake preview"
                   className="w-full h-44 object-cover"
                 />
@@ -885,7 +885,7 @@ export function OrganizerThankYouWinterSection({ event, guests }: Props) {
               >
                 {r.photo_url && (
                   <img
-                    src={r.photo_url}
+                    src={getApiUrl(r.photo_url)}
                     alt={r.place_name}
                     className="w-full h-40 object-cover"
                   />
