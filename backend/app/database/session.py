@@ -13,11 +13,15 @@ from app.config import get_settings
 
 settings = get_settings()
 
-raw_db_url = settings.database_url
-if raw_db_url.startswith("postgres://"):
-    raw_db_url = "postgresql+psycopg://" + raw_db_url[len("postgres://"):]
-elif raw_db_url.startswith("postgresql://"):
-    raw_db_url = "postgresql+psycopg://" + raw_db_url[len("postgresql://"):]
+def normalize_database_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+raw_db_url = normalize_database_url(settings.database_url)
 
 is_sqlite = raw_db_url.startswith("sqlite")
 connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
@@ -140,9 +144,14 @@ def verify_db_connection() -> bool:
 
 
 def init_db() -> None:
-    """Create all relational tables and apply safe additive migrations."""
+    """Verify DB connection; create tables automatically only outside production."""
     from app.models import entities, thank_you_winter  # noqa: F401
 
     verify_db_connection()
+    if get_settings().app_mode == "production":
+        # Production schema is managed via Alembic (`alembic upgrade head`) to prevent
+        # concurrent cold-start DDL races (e.g. pg_type_typname_nsp_index on Vercel/Neon).
+        return
+
     Base.metadata.create_all(bind=engine)
     _apply_safe_sqlite_migrations()

@@ -89,3 +89,59 @@ def test_alembic_upgrade_head_creates_all_tables(tmp_path: Path):
         "alembic_version",
     ):
         assert expected in tables
+
+
+def test_normalize_database_url():
+    from app.database.session import normalize_database_url
+
+    assert normalize_database_url("postgres://u:p@host/db?sslmode=require") == "postgresql+psycopg://u:p@host/db?sslmode=require"
+    assert normalize_database_url("postgresql://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
+    assert normalize_database_url("sqlite:///./local.db") == "sqlite:///./local.db"
+
+
+def test_init_db_skips_create_all_in_production(monkeypatch):
+    from types import SimpleNamespace
+    from app.database import session as sess_mod
+
+    called = {"verify": 0, "create_all": 0}
+    monkeypatch.setattr(sess_mod, "verify_db_connection", lambda: called.__setitem__("verify", called["verify"] + 1) or True)
+    monkeypatch.setattr(sess_mod.Base.metadata, "create_all", lambda **kwargs: called.__setitem__("create_all", called["create_all"] + 1))
+    monkeypatch.setattr(sess_mod, "get_settings", lambda: SimpleNamespace(app_mode="production"))
+
+    sess_mod.init_db()
+    assert called["verify"] == 1
+    assert called["create_all"] == 0
+
+
+def test_ensure_default_admin_handles_concurrent_integrity_error(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    from app.api.auth import ensure_default_admin
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return None
+
+    class FakeSession:
+        def __init__(self):
+            self.rolled_back = False
+
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+        def add(self, obj):
+            pass
+
+        def commit(self):
+            raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+        def rollback(self):
+            self.rolled_back = True
+
+    monkeypatch.setenv("DEFAULT_ADMIN_USERNAME", "Admin")
+    monkeypatch.setenv("DEFAULT_ADMIN_PASSWORD", "1906")
+    fake_db = FakeSession()
+    ensure_default_admin(fake_db)  # Must not raise
+    assert fake_db.rolled_back is True

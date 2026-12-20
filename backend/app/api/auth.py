@@ -114,7 +114,13 @@ def ensure_default_admin(db: Session) -> None:
             is_demo=False,
         )
     )
-    db.commit()
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another concurrent serverless worker created the initial Admin first
+        db.rollback()
 
 
 def _serialize_user(org: Organizer) -> dict:
