@@ -145,3 +145,26 @@ def test_ensure_default_admin_handles_concurrent_integrity_error(monkeypatch):
     fake_db = FakeSession()
     ensure_default_admin(fake_db)  # Must not raise
     assert fake_db.rolled_back is True
+
+
+def test_vercel_entrypoint_health_routing():
+    from fastapi.testclient import TestClient
+    from api.index import app as vercel_app
+
+    with TestClient(vercel_app) as c:
+        for path in ("/api/health", "/health", "/"):
+            r = c.get(path)
+            assert r.status_code == 200
+            body = r.json()
+            assert body["status"] == "ok"
+            assert body["service"] == "ShaadiShield AI"
+            assert body["database"] == "connected"
+
+        # Simulated Vercel rewrite where path=/api/index.py and original path is in header
+        r_rewritten = c.get("/api/index.py", headers={"x-vercel-original-path": "/api/health"})
+        assert r_rewritten.status_code == 200
+        assert r_rewritten.json()["database"] == "connected"
+
+        # Simulated stripped /api prefix
+        r_stripped = c.get("/auth/me")
+        assert r_stripped.status_code == 401  # Reached /api/auth/me instead of 404

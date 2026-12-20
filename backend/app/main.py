@@ -65,6 +65,8 @@ app.include_router(chat.router)
 app.include_router(thank_you_winter.router)
 
 
+@app.get("/", tags=["Health"], include_in_schema=False)
+@app.get("/health", tags=["Health"], include_in_schema=False)
 @app.get("/api/health", tags=["Health"])
 def health():
     from app.database.session import verify_db_connection
