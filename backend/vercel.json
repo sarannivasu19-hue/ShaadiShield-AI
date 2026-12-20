@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
+  "env": {
+    "APP_MODE": "production"
+  },
   "rewrites": [
     { "source": "/(.*)", "destination": "/api/index.py" }
   ]

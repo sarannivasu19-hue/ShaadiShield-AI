@@ -83,7 +83,7 @@ export default function GuestDashboardPage() {
       if (d?.guest?.preferred_language) setSelectedLang(d.guest.preferred_language);
     } catch {
       setGuestToken("");
-      navigate("/register/EVT1001?token=evt1001-arun-priya-demo");
+      navigate("/");
     }
   }, [navigate]);
 

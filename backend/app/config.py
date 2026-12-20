@@ -15,7 +15,7 @@ load_dotenv(BASE_DIR / ".env")
 
 class Settings:
     def __init__(self) -> None:
-        self.app_mode: str = os.getenv("APP_MODE", "local_demo")
+        self.app_mode: str = os.getenv("APP_MODE", "local")
         self.app_secret_key: str = os.getenv(
             "APP_SECRET_KEY", "dev-only-shaadishield-secret-change-in-production"
         )
@@ -65,11 +65,20 @@ class Settings:
         self.default_admin_username: str = os.getenv("DEFAULT_ADMIN_USERNAME", "").strip()
         self.default_admin_password: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
 
-        if (
-            self.app_mode == "production"
-            and self.app_secret_key == "dev-only-shaadishield-secret-change-in-production"
-        ):
-            raise RuntimeError("APP_SECRET_KEY must be set to a strong secret in production mode.")
+        if self.app_mode == "production":
+            if self.app_secret_key == "dev-only-shaadishield-secret-change-in-production" or len(self.app_secret_key) < 16:
+                raise RuntimeError(
+                    "APP_SECRET_KEY must be set to a strong secret (>=16 chars) in production mode."
+                )
+            raw_db_env = os.getenv("DATABASE_URL", "").strip()
+            if not raw_db_env or raw_db_env.startswith("sqlite"):
+                raise RuntimeError(
+                    "DATABASE_URL must be set to a PostgreSQL database (e.g. Neon) in production mode; SQLite is not permitted."
+                )
+            if not os.getenv("CORS_ORIGINS", "").strip():
+                raise RuntimeError("CORS_ORIGINS must be configured in production mode.")
+            if not os.getenv("PUBLIC_FRONTEND_URL", "").strip():
+                raise RuntimeError("PUBLIC_FRONTEND_URL must be configured in production mode.")
 
 
 @lru_cache(maxsize=1)

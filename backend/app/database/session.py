@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from typing import Generator
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 
@@ -20,12 +22,16 @@ elif raw_db_url.startswith("postgresql://"):
 is_sqlite = raw_db_url.startswith("sqlite")
 connect_args = {"check_same_thread": False, "timeout": 30} if is_sqlite else {}
 
-engine = create_engine(
-    raw_db_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-    future=True,
-)
+engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": True, "future": True}
+if not is_sqlite:
+    if os.getenv("VERCEL"):
+        # Serverless functions should use NullPool with Neon's pooled connection string
+        engine_kwargs["poolclass"] = NullPool
+    else:
+        engine_kwargs["pool_size"] = 5
+        engine_kwargs["max_overflow"] = 10
+
+engine = create_engine(raw_db_url, **engine_kwargs)
 
 if is_sqlite:
     @event.listens_for(engine, "connect")
@@ -126,9 +132,17 @@ def _apply_safe_sqlite_migrations() -> None:
             conn.exec_driver_sql(idx_sql)
 
 
+def verify_db_connection() -> bool:
+    """Verify database connectivity with SELECT 1 without logging credentials."""
+    with engine.connect() as conn:
+        conn.exec_driver_sql("SELECT 1")
+    return True
+
+
 def init_db() -> None:
     """Create all relational tables and apply safe additive migrations."""
     from app.models import entities, thank_you_winter  # noqa: F401
 
+    verify_db_connection()
     Base.metadata.create_all(bind=engine)
     _apply_safe_sqlite_migrations()

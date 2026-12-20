@@ -1,0 +1,91 @@
+"""Tests for production configuration enforcement and Alembic migrations."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, inspect
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.config import Settings
+
+
+def test_production_mode_rejects_sqlite_and_weak_secret():
+    prev_mode = os.environ.get("APP_MODE")
+    prev_sec = os.environ.get("APP_SECRET_KEY")
+    prev_db = os.environ.get("DATABASE_URL")
+    prev_cors = os.environ.get("CORS_ORIGINS")
+    prev_pub = os.environ.get("PUBLIC_FRONTEND_URL")
+    try:
+        # 1. Reject SQLite in production
+        os.environ["APP_MODE"] = "production"
+        os.environ["APP_SECRET_KEY"] = "a-very-strong-production-secret-key-12345"
+        os.environ["DATABASE_URL"] = "sqlite:///./test_prod_fail.db"
+        os.environ["CORS_ORIGINS"] = "https://app.amplifyapp.com"
+        os.environ["PUBLIC_FRONTEND_URL"] = "https://app.amplifyapp.com"
+        with pytest.raises(RuntimeError, match="PostgreSQL"):
+            Settings()
+
+        # 2. Reject missing CORS_ORIGINS in production
+        os.environ["DATABASE_URL"] = "postgresql+psycopg://user:pass@localhost:5432/shaadishield"
+        os.environ["CORS_ORIGINS"] = ""
+        with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+            Settings()
+
+        # 3. Accept PostgreSQL + strong secret + CORS + PUBLIC_FRONTEND_URL
+        os.environ["CORS_ORIGINS"] = "https://app.amplifyapp.com"
+        cfg = Settings()
+        assert cfg.app_mode == "production"
+    finally:
+        for k, v in (
+            ("APP_MODE", prev_mode),
+            ("APP_SECRET_KEY", prev_sec),
+            ("DATABASE_URL", prev_db),
+            ("CORS_ORIGINS", prev_cors),
+            ("PUBLIC_FRONTEND_URL", prev_pub),
+        ):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_alembic_upgrade_head_creates_all_tables(tmp_path: Path):
+    db_file = tmp_path / "alembic_test.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    env = {**os.environ, "DATABASE_URL": db_url}
+    res = subprocess.run(
+        [sys.executable, "-m", "alembic", "-x", f"url={db_url}", "upgrade", "head"],
+        cwd=str(BACKEND_DIR),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+    eng = create_engine(db_url)
+    tables = set(inspect(eng).get_table_names())
+    eng.dispose()
+    for expected in (
+        "organizers",
+        "events",
+        "guests",
+        "seats",
+        "seat_assignments",
+        "announcements",
+        "notifications",
+        "weather_advisories",
+        "thank_you_messages",
+        "thank_you_deliveries",
+        "winter_place_recommendations",
+        "revoked_tokens",
+        "alembic_version",
+    ):
+        assert expected in tables

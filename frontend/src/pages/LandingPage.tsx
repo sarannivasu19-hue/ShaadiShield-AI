@@ -1,8 +1,21 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Sparkles, QrCode, Users, Mic, CloudRain, ShieldCheck, ArrowRight } from "lucide-react";
+import { getApiUrl } from "../services/api";
 
 export default function LandingPage() {
+  const [appMode, setAppMode] = useState<string>("production");
+
+  useEffect(() => {
+    fetch(getApiUrl("/api/health"))
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.app_mode) setAppMode(d.app_mode);
+      })
+      .catch(() => {});
+  }, []);
+
+  const isDemo = appMode === "local_demo";
   return (
     <div className="min-h-screen bg-ivory flex flex-col">
       <header className="bg-royal-900 text-white border-b border-royal-800">
@@ -17,13 +30,15 @@ export default function LandingPage() {
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <Link
-              to="/register/EVT1001?token=evt1001-arun-priya-demo"
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-gold-400/40 text-gold-400 hover:bg-royal-800 text-sm font-medium transition"
-            >
-              <QrCode className="w-4 h-4" />
-              Try Guest QR Registration
-            </Link>
+            {isDemo && (
+              <Link
+                to="/register/EVT1001?token=evt1001-arun-priya-demo"
+                className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-gold-400/40 text-gold-400 hover:bg-royal-800 text-sm font-medium transition"
+              >
+                <QrCode className="w-4 h-4" />
+                Try Guest QR Registration (Demo)
+              </Link>
+            )}
             <Link
               to="/organizer/login"
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gold-500 hover:bg-gold-400 text-royal-950 text-sm font-semibold transition"
@@ -39,7 +54,7 @@ export default function LandingPage() {
         <div className="text-center max-w-3xl mx-auto space-y-5">
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-royal-900/5 border border-royal-900/15 text-royal-900 text-xs font-semibold">
             <ShieldCheck className="w-3.5 h-3.5 text-gold-600" />
-            Local Demo Mode Active • AWS Production-Ready Architecture
+            {isDemo ? "Local Demo Mode Active • Winter & Festive Wedding Platform" : "Production Platform • Winter & Festive Wedding Management"}
           </span>
           <h1 className="text-4xl sm:text-5xl font-bold text-royal-950 tracking-tight leading-tight">
             One Event QR. Automatic Seating.{" "}
@@ -56,13 +71,15 @@ export default function LandingPage() {
               Open Organizer Dashboard
               <ArrowRight className="w-4 h-4" />
             </Link>
-            <Link
-              to="/register/EVT1001?token=evt1001-arun-priya-demo"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-royal-900 font-semibold shadow-sm transition"
-            >
-              <QrCode className="w-4 h-4 text-gold-600" />
-              Preview Guest QR Page (Arun &amp; Priya)
-            </Link>
+            {isDemo && (
+              <Link
+                to="/register/EVT1001?token=evt1001-arun-priya-demo"
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-royal-900 font-semibold shadow-sm transition"
+              >
+                <QrCode className="w-4 h-4 text-gold-600" />
+                Preview Guest QR Page (Arun &amp; Priya Demo)
+              </Link>
+            )}
           </div>
         </div>
 

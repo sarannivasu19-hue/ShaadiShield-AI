@@ -67,10 +67,19 @@ app.include_router(thank_you_winter.router)
 
 @app.get("/api/health", tags=["Health"])
 def health():
+    from app.database.session import verify_db_connection
+
+    db_status = "connected"
+    try:
+        verify_db_connection()
+    except Exception:
+        db_status = "unavailable"
+
     return {
-        "status": "ok",
+        "status": "ok" if db_status == "connected" else "degraded",
         "service": "ShaadiShield AI",
         "app_mode": settings.app_mode,
+        "database": db_status,
         "providers": {
             "storage": settings.storage_provider,
             "transcription": settings.transcription_provider,

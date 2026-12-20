@@ -171,7 +171,7 @@ def organizer_register(payload: OrganizerRegisterRequest, db: Session = Depends(
         "role": org.role,
         "organizer": _serialize_user(org),
     }
-    if settings.app_mode == "local_demo":
+    if settings.app_mode in ("local", "local_demo"):
         resp["verification_token"] = verification_token
     return resp
 
@@ -305,7 +305,7 @@ def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db
     db.commit()
 
     resp = {"message": "If an account exists for that email, reset instructions have been prepared."}
-    if settings.app_mode == "local_demo":
+    if settings.app_mode in ("local", "local_demo"):
         resp["reset_token"] = token
     return resp
 
